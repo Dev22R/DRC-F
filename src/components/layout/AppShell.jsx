@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { NavLink, Outlet } from 'react-router-dom';
+import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { MessageCircleHeart, CircleDashed, UserRound, Heart } from 'lucide-react';
 import { useChatStore } from '../../store/chatStore.js';
@@ -9,7 +9,9 @@ import { cn, getInitials } from '../../utils/cn.js';
 
 export default function AppShell() {
   const user = useAuthStore((s) => s.user);
+  const location = useLocation();
   const {
+    activeConversationId,
     setOnline,
     setTyping,
     storyBadge,
@@ -17,6 +19,8 @@ export default function AppShell() {
     bumpStoryBadge,
     bumpSnapBadge,
   } = useChatStore();
+
+  const hideMobileNav = location.pathname.startsWith('/chats') && Boolean(activeConversationId);
 
   useEffect(() => {
     const socket = getSocket();
@@ -104,56 +108,58 @@ export default function AppShell() {
         <Outlet />
       </main>
 
-      {/* Mobile Bottom Floating Pill Navigation Bar (Chats · Status · Profile) */}
-      <div className="safe-bottom pointer-events-none fixed right-0 bottom-0 left-0 z-30 flex justify-center px-4 pb-3 md:hidden">
-        <nav className="pointer-events-auto flex w-full max-w-sm items-center justify-around rounded-3xl border border-pink-200/80 bg-white/92 px-3 py-2 shadow-[0_12px_36px_-10px_rgba(219,39,119,0.28)] backdrop-blur-xl">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            return (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                className="relative flex flex-1 flex-col items-center justify-center py-1"
-              >
-                {({ isActive }) => (
-                  <>
-                    {isActive && (
-                      <motion.span
-                        layoutId="love-space-nav-pill"
-                        transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                        className="absolute inset-0 rounded-2xl bg-gradient-to-r from-pink-100 via-rose-100 to-pink-100"
-                      />
-                    )}
-                    <div
-                      className={cn(
-                        'relative z-10 flex items-center gap-1.5 px-3 py-1 transition-colors',
-                        isActive ? 'text-pink-600' : 'text-[#9b7a8c]'
+      {/* Mobile Bottom Floating Pill Navigation Bar (hidden inside an open chat) */}
+      {!hideMobileNav && (
+        <div className="safe-bottom pointer-events-none fixed right-0 bottom-0 left-0 z-30 flex justify-center px-4 pb-3 md:hidden">
+          <nav className="pointer-events-auto flex w-full max-w-sm items-center justify-around rounded-3xl border border-pink-200/80 bg-white/92 px-3 py-2 shadow-[0_12px_36px_-10px_rgba(219,39,119,0.28)] backdrop-blur-xl">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              return (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  className="relative flex flex-1 flex-col items-center justify-center py-1"
+                >
+                  {({ isActive }) => (
+                    <>
+                      {isActive && (
+                        <motion.span
+                          layoutId="love-space-nav-pill"
+                          transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                          className="absolute inset-0 rounded-2xl bg-gradient-to-r from-pink-100 via-rose-100 to-pink-100"
+                        />
                       )}
-                    >
-                      <div className="relative">
-                        <Icon className={cn('h-5 w-5', isActive && 'stroke-[2.4]')} />
-                        {item.badge > 0 && (
-                          <span className="absolute -top-1.5 -right-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-[9px] font-bold text-white ring-2 ring-white">
-                            {item.badge > 9 ? '9+' : item.badge}
-                          </span>
-                        )}
-                      </div>
-                      <span
+                      <div
                         className={cn(
-                          'text-xs font-semibold tracking-tight',
-                          isActive ? 'text-pink-700' : 'text-[#8e6e80]'
+                          'relative z-10 flex items-center gap-1.5 px-3 py-1 transition-colors',
+                          isActive ? 'text-pink-600' : 'text-[#9b7a8c]'
                         )}
                       >
-                        {item.label}
-                      </span>
-                    </div>
-                  </>
-                )}
-              </NavLink>
-            );
-          })}
-        </nav>
-      </div>
+                        <div className="relative">
+                          <Icon className={cn('h-5 w-5', isActive && 'stroke-[2.4]')} />
+                          {item.badge > 0 && (
+                            <span className="absolute -top-1.5 -right-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-[9px] font-bold text-white ring-2 ring-white">
+                              {item.badge > 9 ? '9+' : item.badge}
+                            </span>
+                          )}
+                        </div>
+                        <span
+                          className={cn(
+                            'text-xs font-semibold tracking-tight',
+                            isActive ? 'text-pink-700' : 'text-[#8e6e80]'
+                          )}
+                        >
+                          {item.label}
+                        </span>
+                      </div>
+                    </>
+                  )}
+                </NavLink>
+              );
+            })}
+          </nav>
+        </div>
+      )}
     </div>
   );
 }
