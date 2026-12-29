@@ -265,6 +265,17 @@ export default function ChatsPage() {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length, isActiveTyping]);
 
+  // Safety decrypt pass: if any incoming/offline message is still undecrypted when
+  // myPrivKey becomes ready, automatically unlock it instead of staying "Locked message".
+  useEffect(() => {
+    if (!activeConversationId || !myPrivKey || messages.length === 0) return;
+    for (const m of messages) {
+      if (!m.isDeleted && m.senderId !== user?.id && !decryptedCache[m.id] && m.senderEphKey) {
+        decryptOne(m);
+      }
+    }
+  }, [activeConversationId, myPrivKey, messages, decryptedCache, decryptOne, user?.id]);
+
   const ensurePeerKey = async () => {
     if (peerPubKey) return peerPubKey;
     if (!activePeer?.id) return null;
