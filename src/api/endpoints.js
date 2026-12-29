@@ -129,3 +129,9 @@ export const snapsApi = {
   wipe: (id) => api.delete(`/snaps/${id}/wipe`).then((r) => r.data.data),
   streaks: () => api.get('/streaks').then((r) => r.data.data.streaks),
 };
+
+export const pushApi = {
+  getVapidKey: () => api.get('/push/vapid-key').then((r) => r.data.data),
+  subscribe: (subscription) => api.post('/push/subscribe', subscription).then((r) => r.data.data),
+  unsubscribe: (endpoint) => api.post('/push/unsubscribe', { endpoint }).then((r) => r.data.data),
+};

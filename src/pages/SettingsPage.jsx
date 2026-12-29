@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import {
   LogOut,
   KeyRound,
@@ -10,6 +10,7 @@ import {
   CheckCircle2,
   Camera,
   Trash2,
+  Bell,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuthStore } from '../store/authStore.js';
@@ -20,6 +21,12 @@ import { localDb } from '../db/localDb.js';
 import ConfirmModal from '../components/ui/ConfirmModal.jsx';
 import UploadProgressBar from '../components/ui/UploadProgressBar.jsx';
 import UserAvatar, { invalidateAvatarCache } from '../components/ui/UserAvatar.jsx';
+import {
+  isPushSupported,
+  isPushSubscribed,
+  subscribeToPush,
+  unsubscribeFromPush,
+} from '../utils/pushNotifications.js';
 
 export default function SettingsPage() {
   const { user, keyBundle, setUser, logout } = useAuthStore();
@@ -38,6 +45,33 @@ export default function SettingsPage() {
   const [emailStep, setEmailStep] = useState('input');
   const [emailCode, setEmailCode] = useState('');
   const [emailBusy, setEmailBusy] = useState(false);
+
+  // Background push notifications state
+  const [pushOn, setPushOn] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
+
+  useEffect(() => {
+    isPushSubscribed().then(setPushOn);
+  }, []);
+
+  const handleTogglePush = async () => {
+    setPushBusy(true);
+    try {
+      if (pushOn) {
+        await unsubscribeFromPush();
+        setPushOn(false);
+        toast.success('Notifications turned off');
+      } else {
+        await subscribeToPush();
+        setPushOn(true);
+        toast.success('Notifications enabled! You\'ll get alerts even when closed 💗');
+      }
+    } catch (err) {
+      toast.error(err.message || 'Could not update notifications');
+    } finally {
+      setPushBusy(false);
+    }
+  };
 
   const handleAvatarUpload = async (e) => {
     const file = e.target.files?.[0];
@@ -250,6 +284,35 @@ export default function SettingsPage() {
               />
             )}
           </div>
+
+          {/* Background Push Notifications Toggle */}
+          {isPushSupported() && (
+            <div className="glass flex items-center justify-between gap-3 rounded-3xl p-5">
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-pink-100 text-pink-600">
+                  <Bell className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-[#2a1824]">Message Notifications</h3>
+                  <p className="mt-0.5 text-xs text-[#7a586b]">
+                    Get alerts with sender name &amp; unread count even when Love-Space is closed.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={pushBusy}
+                onClick={handleTogglePush}
+                className={`shrink-0 rounded-full px-4 py-2 text-xs font-bold transition disabled:opacity-50 ${
+                  pushOn
+                    ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200 hover:bg-emerald-100'
+                    : 'bg-gradient-to-r from-pink-500 to-rose-500 text-white shadow-md shadow-pink-300/60 hover:brightness-105'
+                }`}
+              >
+                {pushBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : pushOn ? 'On' : 'Enable'}
+              </button>
+            </div>
+          )}
 
           {/* Recovery Email Verification Card */}
           <div className="glass space-y-3 rounded-3xl p-5">
