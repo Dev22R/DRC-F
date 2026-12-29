@@ -599,26 +599,32 @@ export default function ChatsPage() {
                 >
                   <ArrowLeft className="h-5 w-5" />
                 </button>
-                <div className="relative">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-br from-pink-400 to-rose-400 text-xs font-bold text-white">
-                    {getInitials(activePeer?.displayName || activePeer?.username)}
+                <button
+                  type="button"
+                  onClick={() => activePeer?.id && navigate(`/user/${activePeer.id}`)}
+                  className="flex items-center gap-3 rounded-xl text-left transition hover:opacity-85"
+                >
+                  <div className="relative">
+                    <div className="flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-br from-pink-400 to-rose-400 text-xs font-bold text-white">
+                      {getInitials(activePeer?.displayName || activePeer?.username)}
+                    </div>
+                    {isPeerOnline && (
+                      <span className="absolute right-0 bottom-0 h-2.5 w-2.5 rounded-full border-2 border-white bg-emerald-400" />
+                    )}
                   </div>
-                  {isPeerOnline && (
-                    <span className="absolute right-0 bottom-0 h-2.5 w-2.5 rounded-full border-2 border-white bg-emerald-400" />
-                  )}
-                </div>
-                <div>
-                  <h2 className="text-sm font-bold text-[#2a1824]">
-                    {activePeer?.displayName || activePeer?.username}
-                  </h2>
-                  <p className="text-[11px] text-[#7a586b]">
-                    {isActiveTyping
-                      ? 'typing...'
-                      : isPeerOnline
-                      ? 'Online · Private chat'
-                      : 'Offline · Private chat'}
-                  </p>
-                </div>
+                  <div>
+                    <h2 className="text-sm font-bold text-[#2a1824]">
+                      {activePeer?.displayName || activePeer?.username}
+                    </h2>
+                    <p className="text-[11px] text-[#7a586b]">
+                      {isActiveTyping
+                        ? 'typing...'
+                        : isPeerOnline
+                        ? 'Online · Tap for info'
+                        : 'Offline · Tap for info'}
+                    </p>
+                  </div>
+                </button>
               </div>
 
               <button

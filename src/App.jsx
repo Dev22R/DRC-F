@@ -18,6 +18,7 @@ const ChatsPage = lazy(() => import('./pages/ChatsPage.jsx'));
 const StoriesPage = lazy(() => import('./pages/StoriesPage.jsx'));
 const SnapsPage = lazy(() => import('./pages/SnapsPage.jsx'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage.jsx'));
+const PeerProfilePage = lazy(() => import('./pages/PeerProfilePage.jsx'));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -86,6 +87,7 @@ function AppRouter() {
           <Route path="/snaps" element={<SnapsPage />} />
           <Route path="/profile" element={<SettingsPage />} />
           <Route path="/settings" element={<Navigate to="/profile" replace />} />
+          <Route path="/user/:userId" element={<PeerProfilePage />} />
           <Route path="*" element={<Navigate to="/chats" replace />} />
         </Route>
       </Routes>

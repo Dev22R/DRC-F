@@ -21,6 +21,8 @@ export const authApi = {
     api.post('/auth/logout', refreshToken ? { refreshToken } : {}).then((r) => r.data.data),
   me: () => api.get('/auth/me').then((r) => r.data.data.user),
   updateProfile: (payload) => api.put('/auth/profile', payload).then((r) => r.data.data.user),
+  updateAvatar: (payload) => api.put('/auth/avatar', payload).then((r) => r.data.data.user),
+  deleteAvatar: () => api.delete('/auth/avatar').then((r) => r.data.data.user),
   saveKeyBackup: (encryptedKeyBackup) =>
     api.put('/auth/key-backup', { encryptedKeyBackup }).then((r) => r.data.data),
   getKeyBackup: () => api.get('/auth/key-backup').then((r) => r.data.data),
@@ -31,6 +33,8 @@ export const usersApi = {
     api.get('/users/search', { params: { q, limit } }).then((r) => r.data.data.users),
   getByUsername: (username) =>
     api.get(`/users/${encodeURIComponent(username)}`).then((r) => r.data.data.user),
+  getSharedMedia: (userId, params = {}) =>
+    api.get(`/users/${userId}/shared-media`, { params }).then((r) => r.data.data),
 };
 
 export const keysApi = {

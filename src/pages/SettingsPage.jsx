@@ -1,12 +1,25 @@
-import { useState } from 'react';
-import { LogOut, KeyRound, ShieldCheck, Copy, Loader2, Heart, Mail, CheckCircle2 } from 'lucide-react';
+import { useState, useRef } from 'react';
+import {
+  LogOut,
+  KeyRound,
+  ShieldCheck,
+  Copy,
+  Loader2,
+  Heart,
+  Mail,
+  CheckCircle2,
+  Camera,
+  Trash2,
+} from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuthStore } from '../store/authStore.js';
-import { authApi } from '../api/endpoints.js';
+import { authApi, mediaApi } from '../api/endpoints.js';
 import { encryptKeyBackup, decryptKeyBackup } from '../crypto/keyManager.js';
+import { compressImage } from '../crypto/mediaCipher.js';
 import { localDb } from '../db/localDb.js';
 import ConfirmModal from '../components/ui/ConfirmModal.jsx';
-import { getInitials } from '../utils/cn.js';
+import UploadProgressBar from '../components/ui/UploadProgressBar.jsx';
+import UserAvatar, { invalidateAvatarCache } from '../components/ui/UserAvatar.jsx';
 
 export default function SettingsPage() {
   const { user, keyBundle, setUser, logout } = useAuthStore();
@@ -15,11 +28,67 @@ export default function SettingsPage() {
   const [restoring, setRestoring] = useState(false);
   const [confirmLogout, setConfirmLogout] = useState(false);
 
+  // Avatar upload state
+  const avatarRef = useRef(null);
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const [avatarProgress, setAvatarProgress] = useState(0);
+
   // Email verification state
   const [emailInput, setEmailInput] = useState(user?.email || '');
-  const [emailStep, setEmailStep] = useState('input'); // 'input' | 'verify'
+  const [emailStep, setEmailStep] = useState('input');
   const [emailCode, setEmailCode] = useState('');
   const [emailBusy, setEmailBusy] = useState(false);
+
+  const handleAvatarUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = '';
+    if (!file.type.startsWith('image/')) {
+      toast.error('Please select an image file');
+      return;
+    }
+
+    setAvatarBusy(true);
+    setAvatarProgress(10);
+    try {
+      const compressed = await compressImage(file, 512, 0.85);
+      setAvatarProgress(25);
+      const signed = await mediaApi.presignUpload('avatar', compressed.size);
+      const objectKey = await mediaApi.uploadEncryptedBlob(signed, compressed, (pct) => {
+        setAvatarProgress(Math.max(25, Math.round(25 + pct * 0.7)));
+      });
+
+      const oldKey = user?.avatarObjectKey;
+      const updatedUser = await authApi.updateAvatar({
+        avatarObjectKey: objectKey,
+        avatarIv: 'plain',
+      });
+      if (oldKey) invalidateAvatarCache(oldKey);
+      setUser(updatedUser);
+      setAvatarProgress(100);
+      toast.success('Profile photo updated! 💗');
+    } catch (err) {
+      toast.error(err.response?.data?.error?.message || 'Could not upload photo');
+    } finally {
+      setAvatarBusy(false);
+      setAvatarProgress(0);
+    }
+  };
+
+  const handleRemoveAvatar = async () => {
+    setAvatarBusy(true);
+    try {
+      const oldKey = user?.avatarObjectKey;
+      const updatedUser = await authApi.deleteAvatar();
+      if (oldKey) invalidateAvatarCache(oldKey);
+      setUser(updatedUser);
+      toast.success('Profile photo removed');
+    } catch {
+      toast.error('Could not remove photo');
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
 
   const handleSendEmailCode = async (e) => {
     e.preventDefault();
@@ -126,28 +195,63 @@ export default function SettingsPage() {
 
       <div className="flex-1 overflow-y-auto p-5 pb-28 sm:p-8 md:pb-8">
         <div className="mx-auto w-full max-w-2xl space-y-5">
-          {/* Profile Card */}
-          <div className="glass flex flex-col items-center gap-4 rounded-3xl p-6 text-center sm:flex-row sm:text-left">
-            <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-pink-400 to-rose-500 text-2xl font-bold text-white shadow-lg shadow-pink-300/60">
-              {getInitials(user?.displayName || user?.username)}
+          {/* Profile Hero Card with Avatar Upload (NO logout button in center!) */}
+          <div className="glass flex flex-col items-center rounded-3xl p-6 text-center">
+            <div className="relative mb-3">
+              <UserAvatar
+                objectKey={user?.avatarObjectKey}
+                name={user?.displayName || user?.username}
+                size="xl"
+              />
+              <input
+                ref={avatarRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={handleAvatarUpload}
+              />
+              <button
+                type="button"
+                disabled={avatarBusy}
+                onClick={() => avatarRef.current?.click()}
+                title="Upload profile photo"
+                className="absolute -right-1 -bottom-1 flex h-9 w-9 items-center justify-center rounded-full bg-gradient-to-br from-pink-500 to-rose-500 text-white shadow-lg ring-2 ring-white transition hover:brightness-105 disabled:opacity-60"
+              >
+                {avatarBusy ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Camera className="h-4 w-4" />
+                )}
+              </button>
             </div>
-            <div className="min-w-0 flex-1">
-              <h2 className="truncate text-lg font-bold text-[#2a1824]">
-                {user?.displayName || user?.username}
-              </h2>
-              <p className="text-sm font-medium text-pink-600">@{user?.username}</p>
-              {user?.phone && <p className="mt-0.5 text-xs text-[#8e6e80]">📱 {user.phone}</p>}
-            </div>
-            <button
-              onClick={() => setConfirmLogout(true)}
-              className="inline-flex items-center gap-1.5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-2 text-xs font-semibold text-rose-600 transition hover:bg-rose-100"
-            >
-              <LogOut className="h-4 w-4" />
-              Logout
-            </button>
+
+            <h2 className="truncate text-lg font-bold text-[#2a1824]">
+              {user?.displayName || user?.username}
+            </h2>
+            <p className="text-sm font-medium text-pink-600">@{user?.username}</p>
+            {user?.phone && <p className="mt-0.5 text-xs text-[#8e6e80]">📱 {user.phone}</p>}
+
+            {user?.avatarObjectKey && (
+              <button
+                type="button"
+                disabled={avatarBusy}
+                onClick={handleRemoveAvatar}
+                className="mt-2.5 inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-medium text-rose-500 transition hover:bg-rose-50"
+              >
+                <Trash2 className="h-3 w-3" /> Remove photo
+              </button>
+            )}
+
+            {avatarBusy && avatarProgress > 0 && (
+              <UploadProgressBar
+                progress={avatarProgress}
+                label="Uploading profile photo..."
+                className="mt-4 w-full max-w-xs"
+              />
+            )}
           </div>
 
-          {/* Email Verification Card (for Forgot Password recovery) */}
+          {/* Recovery Email Verification Card */}
           <div className="glass space-y-3 rounded-3xl p-5">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
@@ -291,6 +395,17 @@ export default function SettingsPage() {
               )}
             </div>
           </form>
+
+          {/* Logout Button pinned cleanly at the VERY BOTTOM */}
+          <div className="pt-2">
+            <button
+              onClick={() => setConfirmLogout(true)}
+              className="flex w-full items-center justify-center gap-2 rounded-2xl border border-rose-200 bg-white py-3.5 text-sm font-bold text-rose-600 shadow-sm transition hover:bg-rose-50 active:scale-[0.99]"
+            >
+              <LogOut className="h-4 w-4" />
+              Log Out
+            </button>
+          </div>
         </div>
       </div>
 
