@@ -3,8 +3,18 @@ import { api, API_URL, getAccessToken } from './client.js';
 const originBase = API_URL.replace(/\/api\/?$/, '');
 
 export const authApi = {
-  requestOtp: (email) => api.post('/auth/request-otp', { email }).then((r) => r.data.data),
-  verifyOtp: (email, otp) => api.post('/auth/verify-otp', { email, otp }).then((r) => r.data.data),
+  register: (phone, password) =>
+    api.post('/auth/register', { phone, password }).then((r) => r.data.data),
+  login: (phone, password) =>
+    api.post('/auth/login', { phone, password }).then((r) => r.data.data),
+  requestEmailOtp: (email) =>
+    api.post('/auth/email/request-otp', { email }).then((r) => r.data.data),
+  verifyEmailOtp: (email, otp) =>
+    api.post('/auth/email/verify-otp', { email, otp }).then((r) => r.data.data),
+  forgotRequestOtp: (email) =>
+    api.post('/auth/forgot-password/request-otp', { email }).then((r) => r.data.data),
+  forgotResetPassword: (email, otp, newPassword) =>
+    api.post('/auth/forgot-password/reset', { email, otp, newPassword }).then((r) => r.data.data),
   refresh: (refreshToken) =>
     api.post('/auth/refresh', refreshToken ? { refreshToken } : {}).then((r) => r.data.data),
   logout: (refreshToken) =>
@@ -13,6 +23,7 @@ export const authApi = {
   updateProfile: (payload) => api.put('/auth/profile', payload).then((r) => r.data.data.user),
   saveKeyBackup: (encryptedKeyBackup) =>
     api.put('/auth/key-backup', { encryptedKeyBackup }).then((r) => r.data.data),
+  getKeyBackup: () => api.get('/auth/key-backup').then((r) => r.data.data),
 };
 
 export const usersApi = {

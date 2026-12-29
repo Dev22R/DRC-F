@@ -6,7 +6,8 @@ import { Loader2, Heart } from 'lucide-react';
 import { useAuthStore } from './store/authStore.js';
 import WelcomeFlowPage from './pages/WelcomeFlowPage.jsx';
 import LoginPage from './pages/LoginPage.jsx';
-import VerifyOtpPage from './pages/VerifyOtpPage.jsx';
+import RegisterPage from './pages/RegisterPage.jsx';
+import ForgotPasswordPage from './pages/ForgotPasswordPage.jsx';
 import OnboardingPage from './pages/OnboardingPage.jsx';
 import AppShell from './components/layout/AppShell.jsx';
 import ChatsPage from './pages/ChatsPage.jsx';
@@ -39,14 +40,15 @@ function AppRouter() {
     );
   }
 
-  // Logged-out routes: 3 intro slides -> /login (email) -> /verify-otp (code)
+  // Logged-out routes: 3 intro slides -> /login (phone + password) /register /forgot-password
   if (!isAuthenticated) {
     const hasSeenWelcome = localStorage.getItem('love_space_welcomed') === 'true';
     return (
       <Routes>
         <Route path="/welcome/:step" element={<WelcomeFlowPage />} />
         <Route path="/login" element={<LoginPage />} />
-        <Route path="/verify-otp" element={<VerifyOtpPage />} />
+        <Route path="/register" element={<RegisterPage />} />
+        <Route path="/forgot-password" element={<ForgotPasswordPage />} />
         <Route
           path="*"
           element={<Navigate to={hasSeenWelcome ? '/login' : '/welcome/1'} replace />}
