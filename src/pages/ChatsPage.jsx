@@ -21,6 +21,7 @@ import { localDb } from '../db/localDb.js';
 import MessageBubble from '../components/chat/MessageBubble.jsx';
 import NewChatModal from '../components/chat/NewChatModal.jsx';
 import SafetyNumberModal from '../components/chat/SafetyNumberModal.jsx';
+import UploadProgressBar from '../components/ui/UploadProgressBar.jsx';
 import { cn, formatRelativeTime, getInitials } from '../utils/cn.js';
 
 export default function ChatsPage() {
@@ -29,6 +30,11 @@ export default function ChatsPage() {
   const {
     conversations,
     setConversations,
+    messagesByConv,
+    setConversationMessages,
+    appendMessage,
+    updateMessageStatusLocal,
+    isStale,
     activeConversationId,
     setActiveConversation,
     onlineMap,
@@ -38,12 +44,13 @@ export default function ChatsPage() {
   } = useChatStore();
 
   const [search, setSearch] = useState('');
-  const [messages, setMessages] = useState([]);
-  const [loadingList, setLoadingList] = useState(true);
+  const [loadingList, setLoadingList] = useState(() => conversations.length === 0);
   const [loadingMsgs, setLoadingMsgs] = useState(false);
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploadLabel, setUploadLabel] = useState('');
   const [showNewChat, setShowNewChat] = useState(false);
   const [showSafety, setShowSafety] = useState(false);
   const [peerPubKey, setPeerPubKey] = useState(null);
@@ -52,20 +59,28 @@ export default function ChatsPage() {
   const bottomRef = useRef(null);
   const typingTimerRef = useRef(null);
 
+  const messages = activeConversationId ? messagesByConv[activeConversationId] || [] : [];
   const activeConv = conversations.find((c) => c.id === activeConversationId) || null;
   const activePeer = activeConv?.peers?.[0] || null;
   const isActiveTyping = Boolean(typingMap[activeConversationId]);
 
-  const loadConversations = useCallback(async () => {
-    try {
-      const list = await conversationsApi.list();
-      setConversations(list);
-    } catch {
-      // ignore initial error
-    } finally {
-      setLoadingList(false);
-    }
-  }, [setConversations]);
+  const loadConversations = useCallback(
+    async (force = false) => {
+      if (!force && !isStale('conversationsFetchedAt') && conversations.length > 0) {
+        setLoadingList(false);
+        return;
+      }
+      try {
+        const list = await conversationsApi.list();
+        setConversations(list);
+      } catch {
+        // ignore initial error
+      } finally {
+        setLoadingList(false);
+      }
+    },
+    [setConversations, isStale, conversations.length]
+  );
 
   useEffect(() => {
     loadConversations();
@@ -112,18 +127,25 @@ export default function ChatsPage() {
     socket?.emit('conversation:join', { conversationId: activeConversationId });
 
     let cancelled = false;
+    const hasCached = Boolean(messagesByConv[activeConversationId]?.length);
+    const stale = isStale('messagesFetchedAt', activeConversationId);
+
     (async () => {
-      setLoadingMsgs(true);
+      if (!hasCached) setLoadingMsgs(true);
+      if (hasCached && !stale) {
+        setLoadingMsgs(false);
+        return;
+      }
       try {
         const res = await conversationsApi.getMessages(activeConversationId, { limit: 60 });
         const chronological = [...res.messages].reverse();
-        if (!cancelled) setMessages(chronological);
+        if (!cancelled) setConversationMessages(activeConversationId, chronological);
         for (const m of chronological) {
           decryptOne(m);
         }
         await conversationsApi.markRead(activeConversationId).catch(() => {});
       } catch {
-        toast.error('Failed to load messages');
+        if (!hasCached) toast.error('Failed to load messages');
       } finally {
         if (!cancelled) setLoadingMsgs(false);
       }
@@ -133,6 +155,7 @@ export default function ChatsPage() {
       cancelled = true;
       socket?.emit('conversation:leave', { conversationId: activeConversationId });
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeConversationId, decryptOne]);
 
   useEffect(() => {
@@ -161,8 +184,8 @@ export default function ChatsPage() {
     if (!socket) return;
 
     const handleNew = async (msg) => {
+      appendMessage(msg.conversationId, msg);
       if (msg.conversationId === activeConversationId) {
-        setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
         await decryptOne(msg);
         if (msg.senderId !== user?.id) {
           socket.emit('message:ack', { messageId: msg.id, status: 'READ' });
@@ -170,11 +193,11 @@ export default function ChatsPage() {
       } else if (msg.senderId !== user?.id) {
         socket.emit('message:ack', { messageId: msg.id, status: 'DELIVERED' });
       }
-      loadConversations();
+      loadConversations(true);
     };
 
-    const handleStatus = ({ messageId, status }) => {
-      setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, status } : m)));
+    const handleStatus = ({ messageId, conversationId, status }) => {
+      updateMessageStatusLocal(conversationId || activeConversationId, messageId, status);
     };
 
     socket.on('message:new', handleNew);
@@ -183,7 +206,7 @@ export default function ChatsPage() {
       socket.off('message:new', handleNew);
       socket.off('message:status', handleStatus);
     };
-  }, [activeConversationId, decryptOne, loadConversations, user?.id]);
+  }, [activeConversationId, appendMessage, updateMessageStatusLocal, decryptOne, loadConversations, user?.id]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -217,8 +240,8 @@ export default function ChatsPage() {
         createdAt: savedMsg.createdAt,
       });
       cacheDecrypted(savedMsg.id, plaintext);
-      setMessages((prev) => (prev.some((m) => m.id === savedMsg.id) ? prev : [...prev, savedMsg]));
-      loadConversations();
+      appendMessage(savedMsg.conversationId, savedMsg);
+      loadConversations(true);
     };
 
     if (socket?.connected) {
@@ -268,19 +291,31 @@ export default function ChatsPage() {
     if (!file || !activeConversationId) return;
     e.target.value = '';
     setUploading(true);
+    setUploadProgress(5);
+    setUploadLabel('Preparing photo/video...');
     try {
       const prepared = file.type.startsWith('image/') ? await compressImage(file) : file;
+      setUploadProgress(15);
+      setUploadLabel('Locking privately...');
       const { encryptedBlob, mediaKey, iv, mimeType } = await encryptMediaBlob(prepared);
       const signed = await mediaApi.presignUpload('media', encryptedBlob.size);
-      const objectKey = await mediaApi.uploadEncryptedBlob(signed, encryptedBlob);
+      setUploadLabel('Uploading...');
+      const objectKey = await mediaApi.uploadEncryptedBlob(signed, encryptedBlob, (pct) => {
+        setUploadProgress(Math.max(18, Math.round(18 + pct * 0.78)));
+      });
+      setUploadProgress(98);
+      setUploadLabel('Sending...');
       const metaJson = JSON.stringify({ objectKey, mediaKey, iv, mimeType });
       const msgType = file.type.startsWith('video/') ? 'VIDEO' : 'IMAGE';
       await sendEncryptedPayload(msgType, metaJson);
+      setUploadProgress(100);
       toast.success('Photo/Video sent privately! 💗');
     } catch {
       toast.error('Could not send photo/video');
     } finally {
       setUploading(false);
+      setUploadProgress(0);
+      setUploadLabel('');
     }
   };
 
@@ -480,6 +515,12 @@ export default function ChatsPage() {
               <div ref={bottomRef} />
             </div>
 
+            {uploading && (
+              <div className="px-3 pb-2 sm:px-5">
+                <UploadProgressBar progress={uploadProgress} label={uploadLabel} />
+              </div>
+            )}
+
             <form
               onSubmit={handleSendText}
               className="safe-bottom flex items-center gap-2 border-t border-pink-200/60 bg-white/90 px-3 py-3 backdrop-blur-xl sm:px-5"
@@ -524,7 +565,7 @@ export default function ChatsPage() {
         open={showNewChat}
         onClose={() => setShowNewChat(false)}
         onCreated={async (conv) => {
-          await loadConversations();
+          await loadConversations(true);
           setActiveConversation(conv.id);
         }}
       />

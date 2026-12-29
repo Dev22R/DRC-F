@@ -1,16 +1,83 @@
 import { create } from 'zustand';
 
-export const useChatStore = create((set) => ({
+const DEFAULT_STALE_MS = 30 * 1000; // 30s client cache — avoids redundant refetches on tab switch
+
+/**
+ * Centralized client cache store (conversations, messages, status feed,
+ * snaps inbox, streaks, online presence, typing & decrypted cache).
+ */
+export const useChatStore = create((set, get) => ({
   conversations: [],
+  conversationsFetchedAt: 0,
+
+  messagesByConv: {}, // { conversationId: Message[] }
+  messagesFetchedAt: {}, // { conversationId: timestamp }
+
+  storiesFeed: [],
+  storiesFetchedAt: 0,
+
+  snapInbox: { received: [], sent: [] },
+  streaks: [],
+  snapsFetchedAt: 0,
+
   activeConversationId: null,
-  onlineMap: {}, // { userId: boolean }
-  typingMap: {}, // { conversationId: boolean }
-  decryptedCache: {}, // { messageId: string | object }
+  onlineMap: {},
+  typingMap: {},
+  decryptedCache: {},
   storyBadge: 0,
   snapBadge: 0,
 
+  isStale(key, subKey = null, staleMs = DEFAULT_STALE_MS) {
+    const state = get();
+    const ts = subKey ? state[key]?.[subKey] || 0 : state[key] || 0;
+    return Date.now() - ts > staleMs;
+  },
+
   setConversations(conversations) {
-    set({ conversations });
+    set({ conversations, conversationsFetchedAt: Date.now() });
+  },
+
+  setConversationMessages(conversationId, messages) {
+    set((s) => ({
+      messagesByConv: { ...s.messagesByConv, [conversationId]: messages },
+      messagesFetchedAt: { ...s.messagesFetchedAt, [conversationId]: Date.now() },
+    }));
+  },
+
+  appendMessage(conversationId, msg) {
+    set((s) => {
+      const existing = s.messagesByConv[conversationId] || [];
+      if (existing.some((m) => m.id === msg.id)) return s;
+      return {
+        messagesByConv: {
+          ...s.messagesByConv,
+          [conversationId]: [...existing, msg],
+        },
+      };
+    });
+  },
+
+  updateMessageStatusLocal(conversationId, messageId, status) {
+    set((s) => {
+      const existing = s.messagesByConv[conversationId];
+      if (!existing) return s;
+      return {
+        messagesByConv: {
+          ...s.messagesByConv,
+          [conversationId]: existing.map((m) =>
+            m.id === messageId ? { ...m, status } : m
+          ),
+        },
+      };
+    });
+  },
+
+  setStoriesFeed(storiesFeed) {
+    set({ storiesFeed, storiesFetchedAt: Date.now() });
+  },
+
+  setSnapData(snapInbox, streaks) {
+    set({ snapInbox, streaks, snapsFetchedAt: Date.now() });
   },
 
   setActiveConversation(id) {
@@ -49,5 +116,24 @@ export const useChatStore = create((set) => ({
 
   clearSnapBadge() {
     set({ snapBadge: 0 });
+  },
+
+  resetCache() {
+    set({
+      conversations: [],
+      conversationsFetchedAt: 0,
+      messagesByConv: {},
+      messagesFetchedAt: {},
+      storiesFeed: [],
+      storiesFetchedAt: 0,
+      snapInbox: { received: [], sent: [] },
+      streaks: [],
+      snapsFetchedAt: 0,
+      activeConversationId: null,
+      typingMap: {},
+      decryptedCache: {},
+      storyBadge: 0,
+      snapBadge: 0,
+    });
   },
 }));

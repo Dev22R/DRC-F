@@ -8,33 +8,45 @@ import { useChatStore } from '../store/chatStore.js';
 import { compressImage, encryptMediaBlob, decryptMediaBlob } from '../crypto/mediaCipher.js';
 import { encryptForRecipient, decryptFromSender } from '../crypto/messageCipher.js';
 import SnapCameraModal from '../components/snaps/SnapCameraModal.jsx';
+import UploadProgressBar from '../components/ui/UploadProgressBar.jsx';
 import { cn, formatRelativeTime, getInitials } from '../utils/cn.js';
 
 export default function SnapsPage() {
   const user = useAuthStore((s) => s.user);
   const keyBundle = useAuthStore((s) => s.keyBundle);
-  const clearSnapBadge = useChatStore((s) => s.clearSnapBadge);
+  const {
+    snapInbox: inbox,
+    streaks,
+    conversations: cachedConvs,
+    setSnapData,
+    isStale,
+    clearSnapBadge,
+  } = useChatStore();
 
-  const [inbox, setInbox] = useState({ received: [], sent: [] });
-  const [streaks, setStreaks] = useState([]);
-  const [contacts, setContacts] = useState([]);
-  const [selectedReceiver, setSelectedReceiver] = useState('');
+  const [contacts, setContacts] = useState(() => cachedConvs.map((c) => c.peers?.[0]).filter(Boolean));
+  const [selectedReceiver, setSelectedReceiver] = useState(
+    () => cachedConvs.map((c) => c.peers?.[0]).filter(Boolean)[0]?.id || ''
+  );
   const [timerSec, setTimerSec] = useState(5);
   const [sending, setSending] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploadLabel, setUploadLabel] = useState('');
 
   const [viewing, setViewing] = useState(null);
   const [cameraOpen, setCameraOpen] = useState(false);
   const fileRef = useRef(null);
 
-  const loadData = async () => {
+  const loadData = async (force = false) => {
+    if (!force && !isStale('snapsFetchedAt') && cachedConvs.length > 0) {
+      return;
+    }
     try {
       const [inboxRes, streakRes, convRes] = await Promise.all([
         snapsApi.inbox(),
         snapsApi.streaks(),
         conversationsApi.list(),
       ]);
-      setInbox(inboxRes);
-      setStreaks(streakRes);
+      setSnapData(inboxRes, streakRes);
       const peers = convRes.map((c) => c.peers?.[0]).filter(Boolean);
       setContacts(peers);
       if (peers[0] && !selectedReceiver) setSelectedReceiver(peers[0].id);
@@ -57,7 +69,7 @@ export default function SnapsPage() {
         if (prev.remaining <= 1) {
           URL.revokeObjectURL(prev.url);
           snapsApi.wipe(prev.snapId).catch(() => {});
-          loadData();
+          loadData(true);
           return null;
         }
         return { ...prev, remaining: prev.remaining - 1 };
@@ -70,12 +82,21 @@ export default function SnapsPage() {
   const sendSnapFile = async (file) => {
     if (!file || !selectedReceiver) return;
     setSending(true);
+    setUploadProgress(5);
+    setUploadLabel('Preparing snap...');
     try {
       const bundle = await keysApi.getBundle(selectedReceiver);
       const prepared = file.type.startsWith('image/') ? await compressImage(file) : file;
+      setUploadProgress(15);
+      setUploadLabel('Locking snap...');
       const { encryptedBlob, mediaKey, iv, mimeType } = await encryptMediaBlob(prepared);
       const signed = await mediaApi.presignUpload('snap', encryptedBlob.size);
-      const objectKey = await mediaApi.uploadEncryptedBlob(signed, encryptedBlob);
+      setUploadLabel('Sending snap...');
+      const objectKey = await mediaApi.uploadEncryptedBlob(signed, encryptedBlob, (pct) => {
+        setUploadProgress(Math.max(18, Math.round(18 + pct * 0.74)));
+      });
+      setUploadProgress(95);
+      setUploadLabel('Finishing...');
 
       const metaPlain = JSON.stringify({ mediaKey, mimeType });
       const encryptedMeta = JSON.stringify(
@@ -90,12 +111,15 @@ export default function SnapsPage() {
         viewTimerSec: timerSec,
       });
 
+      setUploadProgress(100);
       toast.success(`Snap sent! 🔥 Streak: ${res.streakCount}`);
-      loadData();
+      loadData(true);
     } catch (err) {
       toast.error(err.response?.data?.error?.message || 'Could not send snap');
     } finally {
       setSending(false);
+      setUploadProgress(0);
+      setUploadLabel('');
     }
   };
 
@@ -135,7 +159,7 @@ export default function SnapsPage() {
     URL.revokeObjectURL(viewing.url);
     snapsApi.wipe(viewing.snapId).catch(() => {});
     setViewing(null);
-    loadData();
+    loadData(true);
   };
 
   return (
@@ -208,6 +232,13 @@ export default function SnapsPage() {
               Open Camera
             </button>
           </div>
+          {sending && (
+            <UploadProgressBar
+              progress={uploadProgress}
+              label={uploadLabel}
+              className="mt-4"
+            />
+          )}
         </div>
 
         {streaks.length > 0 && (

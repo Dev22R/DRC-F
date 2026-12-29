@@ -7,17 +7,24 @@ import { useAuthStore } from '../store/authStore.js';
 import { useChatStore } from '../store/chatStore.js';
 import { compressImage, encryptMediaBlob, decryptMediaBlob } from '../crypto/mediaCipher.js';
 import { encryptForRecipient, decryptFromSender } from '../crypto/messageCipher.js';
+import UploadProgressBar from '../components/ui/UploadProgressBar.jsx';
 import { cn, formatRelativeTime, getInitials } from '../utils/cn.js';
 
 export default function StoriesPage() {
   const user = useAuthStore((s) => s.user);
   const keyBundle = useAuthStore((s) => s.keyBundle);
-  const clearStoryBadge = useChatStore((s) => s.clearStoryBadge);
-  const snapBadge = useChatStore((s) => s.snapBadge);
+  const {
+    storiesFeed: feed,
+    setStoriesFeed,
+    isStale,
+    clearStoryBadge,
+    snapBadge,
+  } = useChatStore();
 
-  const [feed, setFeed] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => feed.length === 0);
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploadLabel, setUploadLabel] = useState('');
   const [activeGroup, setActiveGroup] = useState(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const [mediaUrl, setMediaUrl] = useState(null);
@@ -25,10 +32,14 @@ export default function StoriesPage() {
 
   const fileRef = useRef(null);
 
-  const loadFeed = async () => {
+  const loadFeed = async (force = false) => {
+    if (!force && !isStale('storiesFetchedAt') && feed.length > 0) {
+      setLoading(false);
+      return;
+    }
     try {
       const data = await storiesApi.feed();
-      setFeed(data);
+      setStoriesFeed(data);
     } catch {
       // ignore
     } finally {
@@ -39,6 +50,7 @@ export default function StoriesPage() {
   useEffect(() => {
     clearStoryBadge();
     loadFeed();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clearStoryBadge]);
 
   useEffect(() => {
@@ -87,12 +99,21 @@ export default function StoriesPage() {
     if (!file || !keyBundle) return;
     e.target.value = '';
     setUploading(true);
+    setUploadProgress(5);
+    setUploadLabel('Preparing your status...');
 
     try {
       const prepared = file.type.startsWith('image/') ? await compressImage(file) : file;
+      setUploadProgress(15);
+      setUploadLabel('Locking privately...');
       const { encryptedBlob, mediaKey, iv, mimeType } = await encryptMediaBlob(prepared);
       const signed = await mediaApi.presignUpload('story', encryptedBlob.size);
-      const objectKey = await mediaApi.uploadEncryptedBlob(signed, encryptedBlob);
+      setUploadLabel('Uploading status...');
+      const objectKey = await mediaApi.uploadEncryptedBlob(signed, encryptedBlob, (pct) => {
+        setUploadProgress(Math.max(18, Math.round(18 + pct * 0.7)));
+      });
+      setUploadProgress(92);
+      setUploadLabel('Sharing with friends...');
 
       const convs = await conversationsApi.list().catch(() => []);
       const viewerMap = new Map();
@@ -125,12 +146,15 @@ export default function StoriesPage() {
         wrappedKeys,
       });
 
+      setUploadProgress(100);
       toast.success('Status posted! Disappears in 24h 💗');
-      loadFeed();
+      loadFeed(true);
     } catch (err) {
       toast.error(err.response?.data?.error?.message || 'Failed to upload status');
     } finally {
       setUploading(false);
+      setUploadProgress(0);
+      setUploadLabel('');
     }
   };
 
@@ -139,7 +163,7 @@ export default function StoriesPage() {
       await storiesApi.remove(storyId);
       toast.success('Status deleted');
       setActiveGroup(null);
-      loadFeed();
+      loadFeed(true);
     } catch {
       toast.error('Failed to delete status');
     }
@@ -198,6 +222,13 @@ export default function StoriesPage() {
 
       <div className="flex-1 overflow-y-auto p-5 pb-28 sm:p-8 md:pb-8">
       <div className="mx-auto w-full max-w-4xl">
+        {uploading && (
+          <UploadProgressBar
+            progress={uploadProgress}
+            label={uploadLabel}
+            className="mb-5"
+          />
+        )}
 
         {loading && (
           <div className="flex justify-center py-20">

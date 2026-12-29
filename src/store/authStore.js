@@ -8,6 +8,7 @@ import {
 } from '../api/client.js';
 import { connectSocket, disconnectSocket } from '../services/socket.js';
 import { getOrCreateLocalKeyBundle, generateOneTimePreKeys } from '../crypto/keyManager.js';
+import { useChatStore } from './chatStore.js';
 
 export const useAuthStore = create((set, get) => ({
   user: null,
@@ -91,6 +92,7 @@ export const useAuthStore = create((set, get) => ({
     setStoredRefreshToken(null);
     sessionStorage.clear();
     disconnectSocket();
+    useChatStore.getState().resetCache();
     set({
       user: null,
       keyBundle: null,

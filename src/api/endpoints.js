@@ -45,21 +45,40 @@ export const mediaApi = {
   presignDownload: (objectKey) =>
     api.post('/media/presign-download', { objectKey }).then((r) => r.data.data),
 
-  /** Upload encrypted `.enc` blob to either Local adapter or Cloudflare R2 */
-  async uploadEncryptedBlob(signed, encryptedBlob) {
+  /** Upload encrypted `.enc` blob with real byte-level progress callback (0-100). */
+  uploadEncryptedBlob(signed, encryptedBlob, onProgress) {
     const isLocal = signed.provider === 'local' || signed.url.startsWith('/');
     const targetUrl = isLocal ? `${originBase}${signed.url}` : signed.url;
-    const headers = { 'Content-Type': 'application/octet-stream' };
-    if (isLocal && getAccessToken()) {
-      headers.Authorization = `Bearer ${getAccessToken()}`;
-    }
-    const res = await fetch(targetUrl, {
-      method: signed.method || 'PUT',
-      headers,
-      body: encryptedBlob,
+
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open(signed.method || 'PUT', targetUrl, true);
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      if (isLocal && getAccessToken()) {
+        xhr.setRequestHeader('Authorization', `Bearer ${getAccessToken()}`);
+      }
+
+      if (typeof onProgress === 'function') {
+        xhr.upload.onprogress = (event) => {
+          if (event.lengthComputable && event.total > 0) {
+            const pct = Math.min(100, Math.round((event.loaded / event.total) * 100));
+            onProgress(pct);
+          }
+        };
+      }
+
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          onProgress?.(100);
+          resolve(signed.objectKey);
+        } else {
+          reject(new Error(`Upload failed (${xhr.status})`));
+        }
+      };
+
+      xhr.onerror = () => reject(new Error('Network error during upload'));
+      xhr.send(encryptedBlob);
     });
-    if (!res.ok) throw new Error('Encrypted media upload failed');
-    return signed.objectKey;
   },
 
   /** Download encrypted `.enc` blob as ArrayBuffer */
