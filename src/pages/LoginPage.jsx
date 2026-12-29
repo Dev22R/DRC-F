@@ -31,7 +31,6 @@ export default function LoginPage() {
     try {
       const data = await authApi.login(phone.trim(), password);
       await completeLogin(data.accessToken, data.user, data.refreshToken);
-      toast.success('Welcome back to Love-Space! 💗');
       navigate(data.user.isProfileComplete ? '/chats' : '/setup-profile', { replace: true });
     } catch (err) {
       toast.error(err.response?.data?.error?.message || 'Wrong mobile number or password');

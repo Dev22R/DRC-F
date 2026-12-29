@@ -45,6 +45,7 @@ export default function ChatsPage() {
   const {
     conversations,
     setConversations,
+    upsertConversation,
     messagesByConv,
     setConversationMessages,
     appendMessage,
@@ -95,6 +96,28 @@ export default function ChatsPage() {
   const fileRef = useRef(null);
   const bottomRef = useRef(null);
   const typingTimerRef = useRef(null);
+  const justOpenedRef = useRef(false);
+  const [keyboardOffset, setKeyboardOffset] = useState(0);
+
+  // Track mobile software keyboard (especially iOS Safari) so input stays cleanly above keyboard
+  useEffect(() => {
+    if (!activeConversationId || typeof window === 'undefined' || !window.visualViewport) {
+      return;
+    }
+    const vv = window.visualViewport;
+    const handleResize = () => {
+      const diff = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+      setKeyboardOffset(diff > 60 ? diff : 0);
+      bottomRef.current?.scrollIntoView({ behavior: 'auto' });
+    };
+    vv.addEventListener('resize', handleResize);
+    vv.addEventListener('scroll', handleResize);
+    return () => {
+      vv.removeEventListener('resize', handleResize);
+      vv.removeEventListener('scroll', handleResize);
+      setKeyboardOffset(0);
+    };
+  }, [activeConversationId]);
 
   const messages = activeConversationId ? messagesByConv[activeConversationId] || [] : [];
   const activeConv = conversations.find((c) => c.id === activeConversationId) || null;
@@ -161,8 +184,11 @@ export default function ChatsPage() {
 
   useEffect(() => {
     if (!activeConversationId) return;
+    justOpenedRef.current = true;
     const socket = getSocket();
-    socket?.emit('conversation:join', { conversationId: activeConversationId });
+    const joinRoom = () => socket?.emit('conversation:join', { conversationId: activeConversationId });
+    joinRoom();
+    socket?.on('connect', joinRoom);
 
     let cancelled = false;
     const hasCached = Boolean(messagesByConv[activeConversationId]?.length);
@@ -191,6 +217,7 @@ export default function ChatsPage() {
 
     return () => {
       cancelled = true;
+      socket?.off('connect', joinRoom);
       socket?.emit('conversation:leave', { conversationId: activeConversationId });
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -262,8 +289,12 @@ export default function ChatsPage() {
   }, [activeConversationId, appendMessage, updateMessageStatusLocal, markMessageDeletedLocal, updateConversationThemeLocal, decryptOne, loadConversations, user?.id]);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length, isActiveTyping]);
+    if (!activeConversationId) return;
+    bottomRef.current?.scrollIntoView({
+      behavior: justOpenedRef.current ? 'auto' : 'smooth',
+    });
+    if (messages.length > 0) justOpenedRef.current = false;
+  }, [activeConversationId, messages.length, isActiveTyping]);
 
   // Safety decrypt pass: if any incoming/offline message is still undecrypted when
   // myPrivKey becomes ready, automatically unlock it instead of staying "Locked message".
@@ -444,6 +475,32 @@ export default function ChatsPage() {
 
   const sendChatFile = async (file) => {
     if (!file || !activeConversationId) return;
+
+    let msgType = 'FILE';
+    if (file.type.startsWith('image/')) msgType = 'IMAGE';
+    else if (file.type.startsWith('video/')) msgType = 'VIDEO';
+    else if (file.type.startsWith('audio/')) msgType = 'VOICE';
+
+    // Show optimistic media preview bubble IMMEDIATELY (0ms lag!)
+    const tempId = `temp-media-${Date.now()}`;
+    const previewUrl = URL.createObjectURL(file);
+    const tempMeta = JSON.stringify({
+      fileName: file.name || undefined,
+      fileSize: file.size || undefined,
+      mimeType: file.type || 'application/octet-stream',
+    });
+    cacheDecrypted(tempId, tempMeta);
+    appendMessage(activeConversationId, {
+      id: tempId,
+      conversationId: activeConversationId,
+      senderId: user?.id,
+      messageType: msgType,
+      status: 'SENT',
+      createdAt: new Date().toISOString(),
+      _optimistic: true,
+      _localPreviewUrl: previewUrl,
+    });
+
     setUploading(true);
     setUploadProgress(5);
     setUploadLabel('Preparing file...');
@@ -460,11 +517,6 @@ export default function ChatsPage() {
       setUploadProgress(98);
       setUploadLabel('Sending...');
 
-      let msgType = 'FILE';
-      if (file.type.startsWith('image/')) msgType = 'IMAGE';
-      else if (file.type.startsWith('video/')) msgType = 'VIDEO';
-      else if (file.type.startsWith('audio/')) msgType = 'VOICE';
-
       const metaJson = JSON.stringify({
         objectKey,
         mediaKey,
@@ -473,12 +525,13 @@ export default function ChatsPage() {
         fileName: file.name || undefined,
         fileSize: file.size || undefined,
       });
-      await sendEncryptedPayload(msgType, metaJson);
+      await sendEncryptedPayload(msgType, metaJson, tempId);
       setUploadProgress(100);
-      toast.success('Sent privately! 💗');
     } catch {
+      removeMessageLocal(activeConversationId, tempId);
       toast.error('Could not send file');
     } finally {
+      URL.revokeObjectURL(previewUrl);
       setUploading(false);
       setUploadProgress(0);
       setUploadLabel('');
@@ -610,6 +663,7 @@ export default function ChatsPage() {
 
       {/* Right Panel: Active Chat Window (Fixed top header + fixed bottom input + middle scroll on mobile) */}
       <section
+        style={keyboardOffset > 0 ? { paddingBottom: `${keyboardOffset}px` } : undefined}
         className={cn(
           'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-gradient-to-b from-[#fff5f8] to-[#ffedf3]',
           activeConversationId
@@ -768,6 +822,15 @@ export default function ChatsPage() {
                   </div>
                 );
               })}
+              {isActiveTyping && (
+                <div className="flex justify-start">
+                  <div className="inline-flex items-center gap-1 rounded-2xl rounded-bl-sm border border-pink-100 bg-white px-4 py-2.5 shadow-sm">
+                    <span className="h-2 w-2 animate-bounce rounded-full bg-pink-400 [animation-delay:-0.2s]" />
+                    <span className="h-2 w-2 animate-bounce rounded-full bg-pink-400 [animation-delay:-0.1s]" />
+                    <span className="h-2 w-2 animate-bounce rounded-full bg-pink-400" />
+                  </div>
+                </div>
+              )}
               <div ref={bottomRef} />
             </div>
 
@@ -866,9 +929,23 @@ export default function ChatsPage() {
       <NewChatModal
         open={showNewChat}
         onClose={() => setShowNewChat(false)}
-        onCreated={async (conv) => {
-          await loadConversations(true);
+        onCreated={(conv) => {
+          // Format and store immediately so navigation is INSTANT (no 2-3s chat list flash!)
+          const peers = (conv.members || [])
+            .map((m) => m.user)
+            .filter((u) => u && u.id !== user?.id);
+          upsertConversation({
+            id: conv.id,
+            type: conv.type || 'DIRECT',
+            groupName: conv.groupName || null,
+            themeKey: conv.themeKey || 'blush',
+            updatedAt: conv.updatedAt || new Date().toISOString(),
+            unreadCount: 0,
+            peers,
+            lastMessage: null,
+          });
           navigate(`/chats/${conv.id}`);
+          loadConversations(true);
         }}
       />
 

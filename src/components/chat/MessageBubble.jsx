@@ -135,6 +135,7 @@ export default function MessageBubble({
 }) {
   const isDeleted = Boolean(message.isDeleted);
   const isPending = Boolean(message._optimistic);
+  const localPreviewUrl = message._localPreviewUrl || null;
   const isMedia = ['IMAGE', 'VIDEO', 'VOICE', 'FILE'].includes(message.messageType);
 
   let mediaMeta = null;
@@ -174,6 +175,27 @@ export default function MessageBubble({
             <Ban className="h-3.5 w-3.5" />
             This message was deleted
           </p>
+        ) : isPending && localPreviewUrl ? (
+          <div className="relative mb-1 overflow-hidden rounded-xl">
+            {message.messageType === 'VIDEO' ? (
+              <video src={localPreviewUrl} className="max-h-72 w-full rounded-xl object-cover opacity-80" />
+            ) : message.messageType === 'VOICE' ? (
+              <div className="flex w-56 items-center gap-2 py-1 text-xs opacity-90">
+                <Music className="h-4 w-4 shrink-0" />
+                <span className="truncate">{mediaMeta?.fileName || 'Sending voice note...'}</span>
+              </div>
+            ) : message.messageType === 'FILE' ? (
+              <div className="flex w-56 items-center gap-2.5 rounded-xl bg-white/15 px-3 py-2 text-xs">
+                <FileText className="h-4 w-4 shrink-0" />
+                <span className="truncate">{mediaMeta?.fileName || 'Sending file...'}</span>
+              </div>
+            ) : (
+              <img src={localPreviewUrl} alt="Sending..." className="max-h-72 w-full rounded-xl object-cover opacity-80" />
+            )}
+            <div className="absolute inset-0 flex items-center justify-center bg-black/20">
+              <Loader2 className="h-6 w-6 animate-spin text-white" />
+            </div>
+          </div>
         ) : isMedia && mediaMeta?.objectKey ? (
           <div className="mb-1 overflow-hidden rounded-xl">
             <EncryptedMediaView
@@ -206,10 +228,8 @@ export default function MessageBubble({
               <Clock className="h-3 w-3 opacity-80" />
             ) : message.status === 'READ' ? (
               <CheckCheck className="h-3.5 w-3.5 text-white" />
-            ) : message.status === 'DELIVERED' ? (
-              <CheckCheck className="h-3.5 w-3.5 opacity-80" />
             ) : (
-              <Check className="h-3.5 w-3.5 opacity-80" />
+              <Check className="h-3.5 w-3.5 opacity-85" />
             )
           )}
         </div>

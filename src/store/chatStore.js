@@ -37,6 +37,18 @@ export const useChatStore = create((set, get) => ({
     set({ conversations, conversationsFetchedAt: Date.now() });
   },
 
+  upsertConversation(conv) {
+    set((s) => {
+      const exists = s.conversations.some((c) => c.id === conv.id);
+      if (exists) {
+        return {
+          conversations: s.conversations.map((c) => (c.id === conv.id ? { ...c, ...conv } : c)),
+        };
+      }
+      return { conversations: [conv, ...s.conversations] };
+    });
+  },
+
   updateConversationThemeLocal(conversationId, themeKey) {
     set((s) => ({
       conversations: s.conversations.map((c) =>

@@ -26,8 +26,14 @@ export default function AppShell() {
     if (!socket) return;
 
     const handlePresence = ({ userId, isOnline }) => setOnline(userId, isOnline);
-    const handleTypingStart = ({ conversationId }) => setTyping(conversationId, true);
-    const handleTypingStop = ({ conversationId }) => setTyping(conversationId, false);
+    const handleTypingStart = ({ conversationId, userId }) => {
+      if (userId === user?.id) return;
+      setTyping(conversationId, true);
+    };
+    const handleTypingStop = ({ conversationId, userId }) => {
+      if (userId === user?.id) return;
+      setTyping(conversationId, false);
+    };
     const handleStoryNew = () => bumpStoryBadge();
     const handleSnapReceived = () => bumpSnapBadge();
 
@@ -44,7 +50,7 @@ export default function AppShell() {
       socket.off('story:new', handleStoryNew);
       socket.off('snap:received', handleSnapReceived);
     };
-  }, [setOnline, setTyping, bumpStoryBadge, bumpSnapBadge]);
+  }, [user?.id, setOnline, setTyping, bumpStoryBadge, bumpSnapBadge]);
 
   const navItems = [
     { to: '/chats', label: 'Chats', icon: MessageCircleHeart, badge: 0 },
