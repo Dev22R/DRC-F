@@ -72,6 +72,47 @@ export const useChatStore = create((set, get) => ({
     });
   },
 
+  markMessageDeletedLocal(conversationId, messageId) {
+    set((s) => {
+      const existing = s.messagesByConv[conversationId];
+      if (!existing) return s;
+      return {
+        messagesByConv: {
+          ...s.messagesByConv,
+          [conversationId]: existing.map((m) =>
+            m.id === messageId ? { ...m, isDeleted: true, ciphertext: '' } : m
+          ),
+        },
+      };
+    });
+  },
+
+  replaceTempMessage(conversationId, tempId, realMsg) {
+    set((s) => {
+      const existing = s.messagesByConv[conversationId] || [];
+      const filtered = existing.filter((m) => m.id !== realMsg.id);
+      return {
+        messagesByConv: {
+          ...s.messagesByConv,
+          [conversationId]: filtered.map((m) => (m.id === tempId ? realMsg : m)),
+        },
+      };
+    });
+  },
+
+  removeMessageLocal(conversationId, messageId) {
+    set((s) => {
+      const existing = s.messagesByConv[conversationId];
+      if (!existing) return s;
+      return {
+        messagesByConv: {
+          ...s.messagesByConv,
+          [conversationId]: existing.filter((m) => m.id !== messageId),
+        },
+      };
+    });
+  },
+
   setStoriesFeed(storiesFeed) {
     set({ storiesFeed, storiesFetchedAt: Date.now() });
   },

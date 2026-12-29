@@ -2,12 +2,15 @@ import { useEffect, useState } from 'react';
 import {
   Check,
   CheckCheck,
+  Clock,
   Lock,
   Loader2,
   Image as ImageIcon,
   FileText,
   Download,
   Music,
+  Trash2,
+  Ban,
 } from 'lucide-react';
 import { mediaApi } from '../../api/endpoints.js';
 import { decryptMediaBlob } from '../../crypto/mediaCipher.js';
@@ -20,7 +23,7 @@ function formatBytes(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function EncryptedMediaView({ meta, messageType, isMine }) {
+function EncryptedMediaView({ meta, messageType, isMine, onOpenLightbox }) {
   const [blobUrl, setBlobUrl] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
@@ -69,7 +72,7 @@ function EncryptedMediaView({ meta, messageType, isMine }) {
       <div className="flex w-60 flex-col gap-1.5 py-0.5 sm:w-64">
         <div className="flex items-center gap-1.5 text-[11px] font-medium opacity-90">
           <Music className="h-3.5 w-3.5 shrink-0" />
-          <span className="truncate">{meta.fileName || 'Audio message'}</span>
+          <span className="truncate">{meta.fileName || 'Voice message'}</span>
         </div>
         <audio src={blobUrl} controls className="h-9 w-full" />
       </div>
@@ -109,15 +112,33 @@ function EncryptedMediaView({ meta, messageType, isMine }) {
   }
 
   return (
-    <img src={blobUrl} alt="Attachment" className="max-h-72 w-full rounded-xl object-cover" />
+    <button
+      type="button"
+      onClick={() => onOpenLightbox?.({ url: blobUrl, fileName: meta.fileName || 'photo.jpg' })}
+      className="block w-full overflow-hidden rounded-xl focus:outline-none"
+    >
+      <img
+        src={blobUrl}
+        alt="Attachment"
+        className="max-h-72 w-full rounded-xl object-cover transition hover:opacity-95"
+      />
+    </button>
   );
 }
 
-export default function MessageBubble({ message, isMine, decryptedContent }) {
+export default function MessageBubble({
+  message,
+  isMine,
+  decryptedContent,
+  onDeleteRequest,
+  onOpenLightbox,
+}) {
+  const isDeleted = Boolean(message.isDeleted);
+  const isPending = Boolean(message._optimistic);
   const isMedia = ['IMAGE', 'VIDEO', 'VOICE', 'FILE'].includes(message.messageType);
 
   let mediaMeta = null;
-  if (isMedia && typeof decryptedContent === 'string') {
+  if (!isDeleted && isMedia && typeof decryptedContent === 'string') {
     try {
       mediaMeta = JSON.parse(decryptedContent);
     } catch {
@@ -126,18 +147,41 @@ export default function MessageBubble({ message, isMine, decryptedContent }) {
   }
 
   return (
-    <div className={cn('flex w-full', isMine ? 'justify-end' : 'justify-start')}>
+    <div className={cn('group flex w-full items-center gap-1.5', isMine ? 'justify-end' : 'justify-start')}>
+      {isMine && !isDeleted && !isPending && onDeleteRequest && (
+        <button
+          type="button"
+          onClick={() => onDeleteRequest(message)}
+          title="Delete message"
+          className="rounded-full p-1.5 text-pink-300 opacity-0 transition group-hover:opacity-100 hover:bg-pink-100 hover:text-rose-600 focus:opacity-100"
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+        </button>
+      )}
+
       <div
         className={cn(
           'max-w-[82%] rounded-2xl px-3.5 py-2 shadow-sm sm:max-w-[68%]',
-          isMine
+          isDeleted
+            ? 'border border-pink-200/70 bg-white/60 text-[#9b7a8c]'
+            : isMine
             ? 'rounded-br-sm bg-gradient-to-br from-pink-500 to-rose-500 text-white shadow-pink-200'
             : 'rounded-bl-sm border border-pink-100 bg-white text-[#2a1824]'
         )}
       >
-        {isMedia && mediaMeta?.objectKey ? (
+        {isDeleted ? (
+          <p className="inline-flex items-center gap-1.5 text-xs italic">
+            <Ban className="h-3.5 w-3.5" />
+            This message was deleted
+          </p>
+        ) : isMedia && mediaMeta?.objectKey ? (
           <div className="mb-1 overflow-hidden rounded-xl">
-            <EncryptedMediaView meta={mediaMeta} messageType={message.messageType} isMine={isMine} />
+            <EncryptedMediaView
+              meta={mediaMeta}
+              messageType={message.messageType}
+              isMine={isMine}
+              onOpenLightbox={onOpenLightbox}
+            />
             {mediaMeta.caption && <p className="mt-1.5 text-sm leading-relaxed">{mediaMeta.caption}</p>}
           </div>
         ) : (
@@ -153,18 +197,21 @@ export default function MessageBubble({ message, isMine, decryptedContent }) {
         <div
           className={cn(
             'mt-1 flex items-center justify-end gap-1 text-[10px]',
-            isMine ? 'text-pink-100' : 'text-[#9b7a8c]'
+            isDeleted ? 'text-[#a58697]' : isMine ? 'text-pink-100' : 'text-[#9b7a8c]'
           )}
         >
           <span>{formatTime(message.createdAt)}</span>
-          {isMine &&
-            (message.status === 'READ' ? (
+          {isMine && !isDeleted && (
+            isPending ? (
+              <Clock className="h-3 w-3 opacity-80" />
+            ) : message.status === 'READ' ? (
               <CheckCheck className="h-3.5 w-3.5 text-white" />
             ) : message.status === 'DELIVERED' ? (
               <CheckCheck className="h-3.5 w-3.5 opacity-80" />
             ) : (
               <Check className="h-3.5 w-3.5 opacity-80" />
-            ))}
+            )
+          )}
         </div>
       </div>
     </div>

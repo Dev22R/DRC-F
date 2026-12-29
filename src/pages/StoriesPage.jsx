@@ -8,6 +8,8 @@ import { useChatStore } from '../store/chatStore.js';
 import { compressImage, encryptMediaBlob, decryptMediaBlob } from '../crypto/mediaCipher.js';
 import { encryptForRecipient, decryptFromSender } from '../crypto/messageCipher.js';
 import UploadProgressBar from '../components/ui/UploadProgressBar.jsx';
+import ConfirmModal from '../components/ui/ConfirmModal.jsx';
+import { StoriesGridSkeleton } from '../components/ui/Skeletons.jsx';
 import { cn, formatRelativeTime, getInitials } from '../utils/cn.js';
 
 export default function StoriesPage() {
@@ -29,6 +31,11 @@ export default function StoriesPage() {
   const [activeIndex, setActiveIndex] = useState(0);
   const [mediaUrl, setMediaUrl] = useState(null);
   const [mediaLoading, setMediaLoading] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [deleteId, setDeleteId] = useState(null);
+  const [viewersSheet, setViewersSheet] = useState(null); // null | array of viewers
+  const [loadingViewers, setLoadingViewers] = useState(false);
 
   const fileRef = useRef(null);
 
@@ -158,7 +165,49 @@ export default function StoriesPage() {
     }
   };
 
+  const currentStory = activeGroup?.stories[activeIndex];
+
+  // 5-second auto-advance timer for image statuses (pauses on hold or viewer sheet)
+  useEffect(() => {
+    if (!activeGroup || !currentStory || mediaLoading || paused || viewersSheet || currentStory.mediaType === 'VIDEO') {
+      return;
+    }
+    const tick = setInterval(() => {
+      setProgress((p) => {
+        if (p >= 100) {
+          if (activeIndex < activeGroup.stories.length - 1) {
+            setActiveIndex((i) => i + 1);
+          } else {
+            setActiveGroup(null);
+          }
+          return 0;
+        }
+        return p + 2; // 50 ticks * 100ms = 5s
+      });
+    }, 100);
+    return () => clearInterval(tick);
+  }, [activeGroup, currentStory, mediaLoading, paused, viewersSheet, activeIndex]);
+
+  useEffect(() => {
+    setProgress(0);
+  }, [activeIndex, activeGroup]);
+
+  const openViewers = async (storyId) => {
+    setLoadingViewers(true);
+    setViewersSheet([]);
+    try {
+      const views = await storiesApi.getViews(storyId);
+      setViewersSheet(views);
+    } catch {
+      toast.error('Could not load viewers');
+      setViewersSheet(null);
+    } finally {
+      setLoadingViewers(false);
+    }
+  };
+
   const handleDeleteStory = async (storyId) => {
+    setDeleteId(null);
     try {
       await storiesApi.remove(storyId);
       toast.success('Status deleted');
@@ -168,8 +217,6 @@ export default function StoriesPage() {
       toast.error('Failed to delete status');
     }
   };
-
-  const currentStory = activeGroup?.stories[activeIndex];
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-gradient-to-b from-[#fff5f8] to-[#ffedf3]">
@@ -230,11 +277,7 @@ export default function StoriesPage() {
           />
         )}
 
-        {loading && (
-          <div className="flex justify-center py-20">
-            <Loader2 className="h-6 w-6 animate-spin text-pink-500" />
-          </div>
-        )}
+        {loading && <StoriesGridSkeleton />}
 
         {!loading && feed.length === 0 && (
           <div className="glass rounded-3xl p-12 text-center">
@@ -285,10 +328,17 @@ export default function StoriesPage() {
               {activeGroup.stories.map((s, idx) => (
                 <div key={s.id} className="h-1 flex-1 overflow-hidden rounded-full bg-white/30">
                   <div
-                    className={cn(
-                      'h-full rounded-full bg-pink-300 transition-all',
-                      idx <= activeIndex ? 'w-full' : 'w-0'
-                    )}
+                    className="h-full rounded-full bg-pink-300 transition-[width] duration-100 ease-linear"
+                    style={{
+                      width:
+                        idx < activeIndex
+                          ? '100%'
+                          : idx === activeIndex
+                          ? currentStory.mediaType === 'VIDEO'
+                            ? '100%'
+                            : `${progress}%`
+                          : '0%',
+                    }}
                   />
                 </div>
               ))}
@@ -311,7 +361,7 @@ export default function StoriesPage() {
               <div className="flex items-center gap-1.5">
                 {activeGroup.isOwn && (
                   <button
-                    onClick={() => handleDeleteStory(currentStory.id)}
+                    onClick={() => setDeleteId(currentStory.id)}
                     className="rounded-full bg-black/50 p-2 text-rose-300 hover:bg-rose-500/30"
                   >
                     <Trash2 className="h-4 w-4" />
@@ -326,7 +376,12 @@ export default function StoriesPage() {
               </div>
             </div>
 
-            <div className="flex flex-1 items-center justify-center bg-black">
+            <div
+              className="flex flex-1 items-center justify-center bg-black"
+              onPointerDown={() => setPaused(true)}
+              onPointerUp={() => setPaused(false)}
+              onPointerLeave={() => setPaused(false)}
+            >
               {mediaLoading && <Loader2 className="h-7 w-7 animate-spin text-pink-400" />}
               {!mediaLoading && mediaUrl && currentStory.mediaType === 'VIDEO' && (
                 <video src={mediaUrl} autoPlay controls className="max-h-full w-full object-contain" />
@@ -354,14 +409,65 @@ export default function StoriesPage() {
             />
 
             {activeGroup.isOwn && (
-              <div className="flex items-center justify-center gap-1.5 bg-pink-950/90 py-3 text-xs text-pink-100">
+              <button
+                onClick={() => openViewers(currentStory.id)}
+                className="flex items-center justify-center gap-1.5 bg-pink-950/90 py-3 text-xs font-medium text-pink-100 transition hover:bg-pink-900"
+              >
                 <Eye className="h-4 w-4 text-pink-300" />
-                {currentStory.viewCount ?? 0} views
+                {currentStory.viewCount ?? 0} views · Tap to see who
+              </button>
+            )}
+
+            {/* Viewer List Bottom Sheet */}
+            {viewersSheet !== null && (
+              <div className="absolute inset-x-0 bottom-0 z-30 max-h-[60%] overflow-y-auto rounded-t-3xl bg-white p-5 text-[#2a1824] shadow-2xl">
+                <div className="mb-3 flex items-center justify-between">
+                  <h3 className="text-sm font-bold">Viewed by</h3>
+                  <button
+                    onClick={() => setViewersSheet(null)}
+                    className="rounded-lg p-1 text-pink-500 hover:bg-pink-50"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+                {loadingViewers ? (
+                  <div className="flex justify-center py-6">
+                    <Loader2 className="h-5 w-5 animate-spin text-pink-500" />
+                  </div>
+                ) : viewersSheet.length === 0 ? (
+                  <p className="py-6 text-center text-xs text-[#8e6e80]">No views yet</p>
+                ) : (
+                  <div className="space-y-2">
+                    {viewersSheet.map((v, i) => (
+                      <div key={i} className="flex items-center justify-between rounded-xl bg-pink-50/70 px-3 py-2">
+                        <div className="flex items-center gap-2.5">
+                          <div className="flex h-8 w-8 items-center justify-center rounded-full bg-pink-200 text-xs font-bold text-pink-800">
+                            {getInitials(v.viewer?.displayName || v.viewer?.username)}
+                          </div>
+                          <div>
+                            <p className="text-xs font-semibold">{v.viewer?.displayName || v.viewer?.username}</p>
+                            <p className="text-[10px] text-[#8e6e80]">@{v.viewer?.username}</p>
+                          </div>
+                        </div>
+                        <span className="text-[10px] text-[#9b7a8c]">{formatRelativeTime(v.viewedAt)} ago</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        open={Boolean(deleteId)}
+        title="Delete this status?"
+        message="This status will be permanently removed right now."
+        confirmLabel="Delete"
+        onConfirm={() => handleDeleteStory(deleteId)}
+        onCancel={() => setDeleteId(null)}
+      />
     </div>
   );
 }

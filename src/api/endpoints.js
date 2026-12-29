@@ -48,6 +48,8 @@ export const conversationsApi = {
   sendMessage: (id, payload) =>
     api.post(`/conversations/${id}/messages`, payload).then((r) => r.data.data.message),
   markRead: (id) => api.patch(`/conversations/${id}/read`).then((r) => r.data.data),
+  deleteMessage: (conversationId, messageId) =>
+    api.delete(`/conversations/${conversationId}/messages/${messageId}`).then((r) => r.data.data),
 };
 
 export const mediaApi = {

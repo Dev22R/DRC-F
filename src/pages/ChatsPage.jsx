@@ -7,6 +7,11 @@ import {
   Send,
   Paperclip,
   Camera,
+  Mic,
+  Square,
+  Trash2,
+  X,
+  Download,
   ArrowLeft,
   ShieldCheck,
   Loader2,
@@ -25,7 +30,9 @@ import NewChatModal from '../components/chat/NewChatModal.jsx';
 import SafetyNumberModal from '../components/chat/SafetyNumberModal.jsx';
 import SnapCameraModal from '../components/snaps/SnapCameraModal.jsx';
 import UploadProgressBar from '../components/ui/UploadProgressBar.jsx';
-import { cn, formatRelativeTime, getInitials } from '../utils/cn.js';
+import ConfirmModal from '../components/ui/ConfirmModal.jsx';
+import { ChatListSkeleton } from '../components/ui/Skeletons.jsx';
+import { cn, formatRelativeTime, formatDateLabel, formatDuration, getInitials } from '../utils/cn.js';
 
 export default function ChatsPage() {
   const navigate = useNavigate();
@@ -38,7 +45,10 @@ export default function ChatsPage() {
     messagesByConv,
     setConversationMessages,
     appendMessage,
+    replaceTempMessage,
+    removeMessageLocal,
     updateMessageStatusLocal,
+    markMessageDeletedLocal,
     isStale,
     setActiveConversation,
     onlineMap,
@@ -66,6 +76,16 @@ export default function ChatsPage() {
   const [showSafety, setShowSafety] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [peerPubKey, setPeerPubKey] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [lightbox, setLightbox] = useState(null); // { url, fileName }
+
+  // Live voice note recorder
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordSec, setRecordSec] = useState(0);
+  const recorderRef = useRef(null);
+  const chunksRef = useRef([]);
+  const recordTimerRef = useRef(null);
+  const cancelRecordRef = useRef(false);
 
   const fileRef = useRef(null);
   const bottomRef = useRef(null);
@@ -212,13 +232,19 @@ export default function ChatsPage() {
       updateMessageStatusLocal(conversationId || activeConversationId, messageId, status);
     };
 
+    const handleDeleted = ({ messageId, conversationId }) => {
+      markMessageDeletedLocal(conversationId || activeConversationId, messageId);
+    };
+
     socket.on('message:new', handleNew);
     socket.on('message:status', handleStatus);
+    socket.on('message:deleted', handleDeleted);
     return () => {
       socket.off('message:new', handleNew);
       socket.off('message:status', handleStatus);
+      socket.off('message:deleted', handleDeleted);
     };
-  }, [activeConversationId, appendMessage, updateMessageStatusLocal, decryptOne, loadConversations, user?.id]);
+  }, [activeConversationId, appendMessage, updateMessageStatusLocal, markMessageDeletedLocal, decryptOne, loadConversations, user?.id]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -237,9 +263,12 @@ export default function ChatsPage() {
     }
   };
 
-  const sendEncryptedPayload = async (messageType, plaintext) => {
+  const sendEncryptedPayload = async (messageType, plaintext, tempId = null) => {
     const pubKey = await ensurePeerKey();
-    if (!pubKey) return;
+    if (!pubKey) {
+      if (tempId) removeMessageLocal(activeConversationId, tempId);
+      return;
+    }
 
     const enc = await encryptForRecipient(plaintext, pubKey);
     const socket = getSocket();
@@ -252,7 +281,11 @@ export default function ChatsPage() {
         createdAt: savedMsg.createdAt,
       });
       cacheDecrypted(savedMsg.id, plaintext);
-      appendMessage(savedMsg.conversationId, savedMsg);
+      if (tempId) {
+        replaceTempMessage(savedMsg.conversationId, tempId, savedMsg);
+      } else {
+        appendMessage(savedMsg.conversationId, savedMsg);
+      }
       loadConversations(true);
     };
 
@@ -261,6 +294,7 @@ export default function ChatsPage() {
         if (ack?.ok && ack.message) {
           saveLocal(ack.message);
         } else {
+          if (tempId) removeMessageLocal(activeConversationId, tempId);
           toast.error(ack?.error || 'Failed to send');
         }
       });
@@ -276,14 +310,86 @@ export default function ChatsPage() {
     if (!trimmed || !activeConversationId || sending) return;
     setSending(true);
     setText('');
+
+    // Optimistic instant bubble (clock -> tick on server ack)
+    const tempId = `temp-${Date.now()}`;
+    cacheDecrypted(tempId, trimmed);
+    appendMessage(activeConversationId, {
+      id: tempId,
+      conversationId: activeConversationId,
+      senderId: user?.id,
+      messageType: 'TEXT',
+      status: 'SENT',
+      createdAt: new Date().toISOString(),
+      _optimistic: true,
+    });
+
     try {
-      await sendEncryptedPayload('TEXT', trimmed);
+      await sendEncryptedPayload('TEXT', trimmed, tempId);
       getSocket()?.emit('typing:stop', { conversationId: activeConversationId });
     } catch {
+      removeMessageLocal(activeConversationId, tempId);
       setText(trimmed);
       toast.error('Could not send message');
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || !activeConversationId) return;
+    const msgId = deleteTarget.id;
+    setDeleteTarget(null);
+    markMessageDeletedLocal(activeConversationId, msgId);
+    try {
+      await conversationsApi.deleteMessage(activeConversationId, msgId);
+      toast.success('Message deleted');
+    } catch {
+      toast.error('Could not delete message');
+    }
+  };
+
+  const startVoiceRecord = async () => {
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      toast.error('Voice recording is not supported here');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : 'audio/mp4';
+      const recorder = new MediaRecorder(stream, { mimeType });
+      recorderRef.current = recorder;
+      chunksRef.current = [];
+      cancelRecordRef.current = false;
+
+      recorder.ondataavailable = (e) => {
+        if (e.data.size > 0) chunksRef.current.push(e.data);
+      };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        clearInterval(recordTimerRef.current);
+        setIsRecording(false);
+        setRecordSec(0);
+        if (cancelRecordRef.current || chunksRef.current.length === 0) return;
+        const blob = new Blob(chunksRef.current, { type: mimeType });
+        const ext = mimeType.includes('mp4') ? 'm4a' : 'webm';
+        const file = new File([blob], `voice-${Date.now()}.${ext}`, { type: mimeType });
+        await sendChatFile(file);
+      };
+
+      recorder.start();
+      setIsRecording(true);
+      setRecordSec(0);
+      recordTimerRef.current = setInterval(() => setRecordSec((s) => s + 1), 1000);
+    } catch {
+      toast.error('Microphone permission denied');
+    }
+  };
+
+  const stopVoiceRecord = (cancel = false) => {
+    cancelRecordRef.current = cancel;
+    if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+      recorderRef.current.stop();
     }
   };
 
@@ -401,11 +507,7 @@ export default function ChatsPage() {
         </div>
 
         <div className="flex-1 space-y-1.5 overflow-y-auto px-3 pb-4">
-          {loadingList && (
-            <div className="flex justify-center py-10">
-              <Loader2 className="h-5 w-5 animate-spin text-pink-500" />
-            </div>
-          )}
+          {loadingList && <ChatListSkeleton />}
           {!loadingList && filteredConvs.length === 0 && (
             <div className="px-6 py-14 text-center">
               <Heart className="mx-auto mb-2 h-8 w-8 text-pink-300" />
@@ -534,14 +636,29 @@ export default function ChatsPage() {
                   <Loader2 className="h-5 w-5 animate-spin text-pink-500" />
                 </div>
               )}
-              {messages.map((msg) => (
-                <MessageBubble
-                  key={msg.id}
-                  message={msg}
-                  isMine={msg.senderId === user?.id}
-                  decryptedContent={decryptedCache[msg.id]}
-                />
-              ))}
+              {messages.map((msg, idx) => {
+                const prevDate = idx > 0 ? formatDateLabel(messages[idx - 1].createdAt) : '';
+                const currDate = formatDateLabel(msg.createdAt);
+                const showDate = currDate && currDate !== prevDate;
+                return (
+                  <div key={msg.id} className="space-y-2.5">
+                    {showDate && (
+                      <div className="flex justify-center py-1">
+                        <span className="rounded-full bg-white/80 px-3 py-0.5 text-[10px] font-semibold text-[#8e6e80] shadow-xs ring-1 ring-pink-100">
+                          {currDate}
+                        </span>
+                      </div>
+                    )}
+                    <MessageBubble
+                      message={msg}
+                      isMine={msg.senderId === user?.id}
+                      decryptedContent={decryptedCache[msg.id]}
+                      onDeleteRequest={setDeleteTarget}
+                      onOpenLightbox={setLightbox}
+                    />
+                  </div>
+                );
+              })}
               <div ref={bottomRef} />
             </div>
 
@@ -551,6 +668,29 @@ export default function ChatsPage() {
               </div>
             )}
 
+            {isRecording ? (
+              <div className="safe-bottom flex shrink-0 items-center justify-between gap-3 border-t border-pink-200/60 bg-white/95 px-4 py-3 backdrop-blur-xl sm:px-5">
+                <button
+                  type="button"
+                  onClick={() => stopVoiceRecord(true)}
+                  className="flex h-10 w-10 items-center justify-center rounded-xl bg-rose-50 text-rose-500 hover:bg-rose-100"
+                >
+                  <Trash2 className="h-5 w-5" />
+                </button>
+                <div className="flex items-center gap-2 text-sm font-semibold text-rose-600">
+                  <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-rose-500" />
+                  Recording {formatDuration(recordSec)}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => stopVoiceRecord(false)}
+                  className="flex h-10 items-center gap-1.5 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 px-4 text-xs font-bold text-white shadow-md shadow-pink-300/60"
+                >
+                  <Square className="h-3.5 w-3.5 fill-white" />
+                  Send
+                </button>
+              </div>
+            ) : (
             <form
               onSubmit={handleSendText}
               className="safe-bottom flex shrink-0 items-center gap-2 border-t border-pink-200/60 bg-white/95 px-3 py-3 shadow-[0_-4px_20px_-14px_rgba(219,39,119,0.2)] backdrop-blur-xl sm:px-5"
@@ -586,17 +726,30 @@ export default function ChatsPage() {
                 value={text}
                 onChange={(e) => handleTyping(e.target.value)}
                 placeholder="Write something sweet..."
-                className="flex-1 rounded-2xl border border-pink-200 bg-[#fff5f8] px-4 py-2.5 text-sm text-[#2a1824] placeholder-pink-300 outline-none focus:border-pink-400"
+                className="min-w-0 flex-1 rounded-2xl border border-pink-200 bg-[#fff5f8] px-4 py-2.5 text-sm text-[#2a1824] placeholder-pink-300 outline-none focus:border-pink-400"
               />
 
-              <button
-                type="submit"
-                disabled={!text.trim() || sending}
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-pink-500 to-rose-500 text-white shadow-md shadow-pink-300/60 transition hover:brightness-105 disabled:opacity-40"
-              >
-                {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-              </button>
+              {text.trim() ? (
+                <button
+                  type="submit"
+                  disabled={sending}
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-pink-500 to-rose-500 text-white shadow-md shadow-pink-300/60 transition hover:brightness-105 disabled:opacity-40"
+                >
+                  {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={uploading}
+                  onClick={startVoiceRecord}
+                  title="Record Voice Note"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-pink-500 to-rose-500 text-white shadow-md shadow-pink-300/60 transition hover:brightness-105 disabled:opacity-40"
+                >
+                  <Mic className="h-4 w-4" />
+                </button>
+              )}
             </form>
+            )}
           </>
         )}
       </section>
@@ -624,6 +777,46 @@ export default function ChatsPage() {
         onCapture={sendChatFile}
         onPickGallery={() => fileRef.current?.click()}
       />
+
+      <ConfirmModal
+        open={Boolean(deleteTarget)}
+        title="Delete this message?"
+        message="This message will be removed for both of you."
+        confirmLabel="Delete"
+        onConfirm={handleConfirmDelete}
+        onCancel={() => setDeleteTarget(null)}
+      />
+
+      {/* Fullscreen Image Lightbox */}
+      {lightbox && (
+        <div
+          onClick={() => setLightbox(null)}
+          className="fixed inset-0 z-[95] flex flex-col items-center justify-center bg-black/92 p-4 backdrop-blur-sm"
+        >
+          <div className="absolute top-4 right-4 flex items-center gap-2">
+            <a
+              href={lightbox.url}
+              download={lightbox.fileName}
+              onClick={(e) => e.stopPropagation()}
+              className="flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white backdrop-blur hover:bg-white/25"
+            >
+              <Download className="h-5 w-5" />
+            </a>
+            <button
+              onClick={() => setLightbox(null)}
+              className="flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white backdrop-blur hover:bg-white/25"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+          <img
+            src={lightbox.url}
+            alt="Full preview"
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[86dvh] max-w-full rounded-2xl object-contain"
+          />
+        </div>
+      )}
     </div>
   );
 }

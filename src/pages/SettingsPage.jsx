@@ -3,13 +3,17 @@ import { LogOut, KeyRound, ShieldCheck, Copy, Loader2, Heart, Mail, CheckCircle2
 import { toast } from 'sonner';
 import { useAuthStore } from '../store/authStore.js';
 import { authApi } from '../api/endpoints.js';
-import { encryptKeyBackup } from '../crypto/keyManager.js';
+import { encryptKeyBackup, decryptKeyBackup } from '../crypto/keyManager.js';
+import { localDb } from '../db/localDb.js';
+import ConfirmModal from '../components/ui/ConfirmModal.jsx';
 import { getInitials } from '../utils/cn.js';
 
 export default function SettingsPage() {
   const { user, keyBundle, setUser, logout } = useAuthStore();
   const [pin, setPin] = useState('');
   const [saving, setSaving] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  const [confirmLogout, setConfirmLogout] = useState(false);
 
   // Email verification state
   const [emailInput, setEmailInput] = useState(user?.email || '');
@@ -72,6 +76,29 @@ export default function SettingsPage() {
     }
   };
 
+  const handleRestoreBackup = async () => {
+    if (pin.length < 6) {
+      toast.error('Enter your Backup PIN first');
+      return;
+    }
+    setRestoring(true);
+    try {
+      const { encryptedKeyBackup } = await authApi.getKeyBackup();
+      if (!encryptedKeyBackup) {
+        toast.error('No backup found for this account');
+        return;
+      }
+      const restored = await decryptKeyBackup(encryptedKeyBackup, pin);
+      await localDb.keys.put({ ...restored, userId: user.id });
+      setPin('');
+      toast.success('Chats backup restored! Please refresh once 💗');
+    } catch {
+      toast.error('Wrong PIN — could not unlock backup');
+    } finally {
+      setRestoring(false);
+    }
+  };
+
   const copyPubKey = () => {
     if (!keyBundle?.identityPublicKey) return;
     navigator.clipboard.writeText(keyBundle.identityPublicKey);
@@ -112,7 +139,7 @@ export default function SettingsPage() {
               {user?.phone && <p className="mt-0.5 text-xs text-[#8e6e80]">📱 {user.phone}</p>}
             </div>
             <button
-              onClick={logout}
+              onClick={() => setConfirmLogout(true)}
               className="inline-flex items-center gap-1.5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-2 text-xs font-semibold text-rose-600 transition hover:bg-rose-100"
             >
               <LogOut className="h-4 w-4" />
@@ -237,25 +264,47 @@ export default function SettingsPage() {
             <p className="text-xs text-[#7a586b]">
               Set a secret PIN so you can restore your private chats if you switch phones.
             </p>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <input
                 type="password"
                 value={pin}
                 onChange={(e) => setPin(e.target.value)}
                 placeholder="Enter secret PIN (6+ chars)"
-                className="flex-1 rounded-2xl border border-pink-200 bg-white px-3.5 py-2.5 text-sm text-[#2a1824] placeholder-pink-300 outline-none focus:border-pink-500"
+                className="min-w-[160px] flex-1 rounded-2xl border border-pink-200 bg-white px-3.5 py-2.5 text-sm text-[#2a1824] placeholder-pink-300 outline-none focus:border-pink-500"
               />
               <button
                 type="submit"
                 disabled={saving || pin.length < 6}
-                className="inline-flex items-center gap-1.5 rounded-2xl bg-gradient-to-r from-pink-500 to-rose-500 px-5 py-2.5 text-sm font-bold text-white shadow-md shadow-pink-300/60 transition hover:brightness-105 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-2xl bg-gradient-to-r from-pink-500 to-rose-500 px-4 py-2.5 text-xs font-bold text-white shadow-md shadow-pink-300/60 transition hover:brightness-105 disabled:opacity-50"
               >
                 {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Save'}
               </button>
+              {user?.hasKeyBackup && (
+                <button
+                  type="button"
+                  onClick={handleRestoreBackup}
+                  disabled={restoring || pin.length < 6}
+                  className="inline-flex items-center gap-1.5 rounded-2xl border border-pink-200 bg-pink-50 px-4 py-2.5 text-xs font-bold text-pink-700 transition hover:bg-pink-100 disabled:opacity-50"
+                >
+                  {restoring ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Restore'}
+                </button>
+              )}
             </div>
           </form>
         </div>
       </div>
+
+      <ConfirmModal
+        open={confirmLogout}
+        title="Log out of Love-Space?"
+        message="You can sign right back in anytime with your mobile number & password."
+        confirmLabel="Log out"
+        onConfirm={() => {
+          setConfirmLogout(false);
+          logout();
+        }}
+        onCancel={() => setConfirmLogout(false)}
+      />
     </div>
   );
 }
