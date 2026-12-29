@@ -1,0 +1,541 @@
+import { useEffect, useState, useRef, useCallback } from 'react';
+import {
+  Search,
+  MessageSquarePlus,
+  Lock,
+  Send,
+  ImagePlus,
+  ArrowLeft,
+  ShieldCheck,
+  Loader2,
+  Heart,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import { conversationsApi, keysApi, mediaApi } from '../api/endpoints.js';
+import { useAuthStore } from '../store/authStore.js';
+import { useChatStore } from '../store/chatStore.js';
+import { getSocket } from '../services/socket.js';
+import { encryptForRecipient, decryptFromSender } from '../crypto/messageCipher.js';
+import { compressImage, encryptMediaBlob } from '../crypto/mediaCipher.js';
+import { localDb } from '../db/localDb.js';
+import MessageBubble from '../components/chat/MessageBubble.jsx';
+import NewChatModal from '../components/chat/NewChatModal.jsx';
+import SafetyNumberModal from '../components/chat/SafetyNumberModal.jsx';
+import { cn, formatRelativeTime, getInitials } from '../utils/cn.js';
+
+export default function ChatsPage() {
+  const user = useAuthStore((s) => s.user);
+  const keyBundle = useAuthStore((s) => s.keyBundle);
+  const {
+    conversations,
+    setConversations,
+    activeConversationId,
+    setActiveConversation,
+    onlineMap,
+    typingMap,
+    decryptedCache,
+    cacheDecrypted,
+  } = useChatStore();
+
+  const [search, setSearch] = useState('');
+  const [messages, setMessages] = useState([]);
+  const [loadingList, setLoadingList] = useState(true);
+  const [loadingMsgs, setLoadingMsgs] = useState(false);
+  const [text, setText] = useState('');
+  const [sending, setSending] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [showNewChat, setShowNewChat] = useState(false);
+  const [showSafety, setShowSafety] = useState(false);
+  const [peerPubKey, setPeerPubKey] = useState(null);
+
+  const fileRef = useRef(null);
+  const bottomRef = useRef(null);
+  const typingTimerRef = useRef(null);
+
+  const activeConv = conversations.find((c) => c.id === activeConversationId) || null;
+  const activePeer = activeConv?.peers?.[0] || null;
+  const isActiveTyping = Boolean(typingMap[activeConversationId]);
+
+  const loadConversations = useCallback(async () => {
+    try {
+      const list = await conversationsApi.list();
+      setConversations(list);
+    } catch {
+      // ignore initial error
+    } finally {
+      setLoadingList(false);
+    }
+  }, [setConversations]);
+
+  useEffect(() => {
+    loadConversations();
+  }, [loadConversations]);
+
+  const myPrivKey = keyBundle?.identityPrivateKey;
+  const decryptOne = useCallback(
+    async (msg) => {
+      if (decryptedCache[msg.id]) return decryptedCache[msg.id];
+      const cached = await localDb.messages.get(msg.id);
+      if (cached?.plaintext) {
+        cacheDecrypted(msg.id, cached.plaintext);
+        return cached.plaintext;
+      }
+      if (msg.senderId === user?.id) return null;
+      if (msg.senderEphKey && myPrivKey) {
+        try {
+          const plain = await decryptFromSender(
+            msg.ciphertext,
+            msg.iv,
+            msg.senderEphKey,
+            myPrivKey
+          );
+          await localDb.messages.put({
+            id: msg.id,
+            conversationId: msg.conversationId,
+            plaintext: plain,
+            createdAt: msg.createdAt,
+          });
+          cacheDecrypted(msg.id, plain);
+          return plain;
+        } catch {
+          return null;
+        }
+      }
+      return null;
+    },
+    [decryptedCache, cacheDecrypted, user?.id, myPrivKey]
+  );
+
+  useEffect(() => {
+    if (!activeConversationId) return;
+    const socket = getSocket();
+    socket?.emit('conversation:join', { conversationId: activeConversationId });
+
+    let cancelled = false;
+    (async () => {
+      setLoadingMsgs(true);
+      try {
+        const res = await conversationsApi.getMessages(activeConversationId, { limit: 60 });
+        const chronological = [...res.messages].reverse();
+        if (!cancelled) setMessages(chronological);
+        for (const m of chronological) {
+          decryptOne(m);
+        }
+        await conversationsApi.markRead(activeConversationId).catch(() => {});
+      } catch {
+        toast.error('Failed to load messages');
+      } finally {
+        if (!cancelled) setLoadingMsgs(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      socket?.emit('conversation:leave', { conversationId: activeConversationId });
+    };
+  }, [activeConversationId, decryptOne]);
+
+  useEffect(() => {
+    if (!activePeer?.id) return;
+    let active = true;
+    keysApi
+      .getBundle(activePeer.id)
+      .then((bundle) => {
+        if (active) setPeerPubKey(bundle.identityPublicKey);
+        localDb.peerKeys.put({
+          userId: activePeer.id,
+          identityPublicKey: bundle.identityPublicKey,
+        });
+      })
+      .catch(async () => {
+        const cached = await localDb.peerKeys.get(activePeer.id);
+        if (active && cached) setPeerPubKey(cached.identityPublicKey);
+      });
+    return () => {
+      active = false;
+    };
+  }, [activePeer?.id]);
+
+  useEffect(() => {
+    const socket = getSocket();
+    if (!socket) return;
+
+    const handleNew = async (msg) => {
+      if (msg.conversationId === activeConversationId) {
+        setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+        await decryptOne(msg);
+        if (msg.senderId !== user?.id) {
+          socket.emit('message:ack', { messageId: msg.id, status: 'READ' });
+        }
+      } else if (msg.senderId !== user?.id) {
+        socket.emit('message:ack', { messageId: msg.id, status: 'DELIVERED' });
+      }
+      loadConversations();
+    };
+
+    const handleStatus = ({ messageId, status }) => {
+      setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, status } : m)));
+    };
+
+    socket.on('message:new', handleNew);
+    socket.on('message:status', handleStatus);
+    return () => {
+      socket.off('message:new', handleNew);
+      socket.off('message:status', handleStatus);
+    };
+  }, [activeConversationId, decryptOne, loadConversations, user?.id]);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages.length, isActiveTyping]);
+
+  const ensurePeerKey = async () => {
+    if (peerPubKey) return peerPubKey;
+    if (!activePeer?.id) return null;
+    try {
+      const bundle = await keysApi.getBundle(activePeer.id);
+      setPeerPubKey(bundle.identityPublicKey);
+      return bundle.identityPublicKey;
+    } catch {
+      toast.error('Your friend is not ready for private chat yet');
+      return null;
+    }
+  };
+
+  const sendEncryptedPayload = async (messageType, plaintext) => {
+    const pubKey = await ensurePeerKey();
+    if (!pubKey) return;
+
+    const enc = await encryptForRecipient(plaintext, pubKey);
+    const socket = getSocket();
+
+    const saveLocal = async (savedMsg) => {
+      await localDb.messages.put({
+        id: savedMsg.id,
+        conversationId: savedMsg.conversationId,
+        plaintext,
+        createdAt: savedMsg.createdAt,
+      });
+      cacheDecrypted(savedMsg.id, plaintext);
+      setMessages((prev) => (prev.some((m) => m.id === savedMsg.id) ? prev : [...prev, savedMsg]));
+      loadConversations();
+    };
+
+    if (socket?.connected) {
+      socket.emit('message:send', { conversationId: activeConversationId, messageType, ...enc }, (ack) => {
+        if (ack?.ok && ack.message) {
+          saveLocal(ack.message);
+        } else {
+          toast.error(ack?.error || 'Failed to send');
+        }
+      });
+    } else {
+      const saved = await conversationsApi.sendMessage(activeConversationId, { messageType, ...enc });
+      await saveLocal(saved);
+    }
+  };
+
+  const handleSendText = async (e) => {
+    e.preventDefault();
+    const trimmed = text.trim();
+    if (!trimmed || !activeConversationId || sending) return;
+    setSending(true);
+    setText('');
+    try {
+      await sendEncryptedPayload('TEXT', trimmed);
+      getSocket()?.emit('typing:stop', { conversationId: activeConversationId });
+    } catch {
+      setText(trimmed);
+      toast.error('Could not send message');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleTyping = (val) => {
+    setText(val);
+    const socket = getSocket();
+    if (!socket || !activeConversationId) return;
+    socket.emit('typing:start', { conversationId: activeConversationId });
+    clearTimeout(typingTimerRef.current);
+    typingTimerRef.current = setTimeout(() => {
+      socket.emit('typing:stop', { conversationId: activeConversationId });
+    }, 1500);
+  };
+
+  const handleFileSelect = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file || !activeConversationId) return;
+    e.target.value = '';
+    setUploading(true);
+    try {
+      const prepared = file.type.startsWith('image/') ? await compressImage(file) : file;
+      const { encryptedBlob, mediaKey, iv, mimeType } = await encryptMediaBlob(prepared);
+      const signed = await mediaApi.presignUpload('media', encryptedBlob.size);
+      const objectKey = await mediaApi.uploadEncryptedBlob(signed, encryptedBlob);
+      const metaJson = JSON.stringify({ objectKey, mediaKey, iv, mimeType });
+      const msgType = file.type.startsWith('video/') ? 'VIDEO' : 'IMAGE';
+      await sendEncryptedPayload(msgType, metaJson);
+      toast.success('Photo/Video sent privately! 💗');
+    } catch {
+      toast.error('Could not send photo/video');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const filteredConvs = conversations.filter((c) => {
+    const peer = c.peers?.[0];
+    const target = `${peer?.displayName || ''} ${peer?.username || ''}`.toLowerCase();
+    return target.includes(search.toLowerCase());
+  });
+
+  const isPeerOnline = activePeer ? onlineMap[activePeer.id] ?? activePeer.isOnline : false;
+
+  return (
+    <div className="flex h-full w-full overflow-hidden">
+      {/* Left Sidebar: Chat List */}
+      <section
+        className={cn(
+          'flex w-full shrink-0 flex-col border-r border-pink-200/60 bg-white/75 backdrop-blur-xl md:w-80 lg:w-96',
+          activeConversationId ? 'hidden md:flex' : 'flex pb-24 md:pb-0'
+        )}
+      >
+        {/* Polished Sticky Chat List Header */}
+        <header className="safe-top flex items-center justify-between border-b border-pink-200/60 bg-white/90 px-4 py-3.5 shadow-[0_4px_20px_-12px_rgba(219,39,119,0.2)] backdrop-blur-xl">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-pink-400 to-rose-500 shadow-sm shadow-pink-300/60">
+              <Heart className="h-4 w-4 fill-white text-white" />
+            </div>
+            <div>
+              <h1 className="font-display text-xl leading-none font-bold text-[#2a1824]">
+                Love-Space
+              </h1>
+              <p className="mt-1 flex items-center gap-1 text-[11px] font-medium text-emerald-600">
+                <Lock className="h-3 w-3" /> Private chats
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={() => setShowNewChat(true)}
+            title="Start a New Chat"
+            className="flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-br from-pink-500 to-rose-500 text-white shadow-md shadow-pink-300/60 transition hover:brightness-105 active:scale-95"
+          >
+            <MessageSquarePlus className="h-5 w-5" />
+          </button>
+        </header>
+
+        <div className="px-4 pt-3 pb-2.5">
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-pink-400" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search chats..."
+              className="w-full rounded-2xl border border-pink-200/80 bg-[#fff5f8] py-2.5 pr-4 pl-10 text-sm text-[#2a1824] placeholder-pink-300 outline-none focus:border-pink-400"
+            />
+          </div>
+        </div>
+
+        <div className="flex-1 space-y-1.5 overflow-y-auto px-3 pb-4">
+          {loadingList && (
+            <div className="flex justify-center py-10">
+              <Loader2 className="h-5 w-5 animate-spin text-pink-500" />
+            </div>
+          )}
+          {!loadingList && filteredConvs.length === 0 && (
+            <div className="px-6 py-14 text-center">
+              <Heart className="mx-auto mb-2 h-8 w-8 text-pink-300" />
+              <p className="text-sm font-semibold text-[#5b3d4e]">No chats yet</p>
+              <p className="mt-1 text-xs text-[#8e6e80]">
+                Tap the pink button above to start chatting privately.
+              </p>
+            </div>
+          )}
+          {filteredConvs.map((conv) => {
+            const peer = conv.peers?.[0];
+            const online = peer ? onlineMap[peer.id] ?? peer.isOnline : false;
+            const active = conv.id === activeConversationId;
+            return (
+              <button
+                key={conv.id}
+                onClick={() => setActiveConversation(conv.id)}
+                className={cn(
+                  'flex w-full items-center gap-3 rounded-2xl px-3 py-3 text-left transition',
+                  active
+                    ? 'bg-pink-100/90 ring-1 ring-pink-300/70'
+                    : 'hover:bg-pink-50/80'
+                )}
+              >
+                <div className="relative shrink-0">
+                  <div className="flex h-12 w-12 items-center justify-center rounded-full bg-gradient-to-br from-pink-400 to-rose-400 text-sm font-bold text-white shadow-sm">
+                    {getInitials(peer?.displayName || peer?.username)}
+                  </div>
+                  {online && (
+                    <span className="absolute right-0 bottom-0 h-3 w-3 rounded-full border-2 border-white bg-emerald-400" />
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-sm font-semibold text-[#2a1824]">
+                      {peer?.displayName || peer?.username || 'Unknown'}
+                    </span>
+                    <span className="shrink-0 text-[11px] text-[#9b7a8c]">
+                      {formatRelativeTime(conv.lastMessage?.createdAt || conv.updatedAt)}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 flex items-center justify-between gap-2">
+                    <span className="truncate text-xs text-[#7a586b]">
+                      {typingMap[conv.id]
+                        ? 'typing...'
+                        : conv.lastMessage
+                        ? '💗 New private message'
+                        : 'Say hello!'}
+                    </span>
+                    {conv.unreadCount > 0 && (
+                      <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-pink-500 px-1.5 text-[10px] font-bold text-white">
+                        {conv.unreadCount}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Right Panel: Active Chat Window */}
+      <section
+        className={cn(
+          'flex min-w-0 flex-1 flex-col bg-gradient-to-b from-[#fff5f8] to-[#ffedf3]',
+          activeConversationId ? 'flex' : 'hidden md:flex'
+        )}
+      >
+        {!activeConv ? (
+          <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">
+            <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-3xl bg-white shadow-lg shadow-pink-200/70 ring-1 ring-pink-100">
+              <Heart className="h-8 w-8 fill-pink-400 text-pink-400" />
+            </div>
+            <h2 className="font-display text-xl font-bold text-[#2a1824]">Welcome to Love-Space</h2>
+            <p className="mt-1.5 max-w-sm text-sm text-[#7a586b]">
+              Pick a chat or start a new one. Only you two can read what you share here.
+            </p>
+          </div>
+        ) : (
+          <>
+            <header className="safe-top flex items-center justify-between border-b border-pink-200/60 bg-white/85 px-3 py-3 backdrop-blur-xl sm:px-5">
+              <div className="flex items-center gap-3">
+                <button
+                  onClick={() => setActiveConversation(null)}
+                  className="rounded-xl p-1.5 text-pink-600 hover:bg-pink-50 md:hidden"
+                >
+                  <ArrowLeft className="h-5 w-5" />
+                </button>
+                <div className="relative">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-br from-pink-400 to-rose-400 text-xs font-bold text-white">
+                    {getInitials(activePeer?.displayName || activePeer?.username)}
+                  </div>
+                  {isPeerOnline && (
+                    <span className="absolute right-0 bottom-0 h-2.5 w-2.5 rounded-full border-2 border-white bg-emerald-400" />
+                  )}
+                </div>
+                <div>
+                  <h2 className="text-sm font-bold text-[#2a1824]">
+                    {activePeer?.displayName || activePeer?.username}
+                  </h2>
+                  <p className="text-[11px] text-[#7a586b]">
+                    {isActiveTyping
+                      ? 'typing...'
+                      : isPeerOnline
+                      ? 'Online · Private chat'
+                      : 'Offline · Private chat'}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                onClick={() => setShowSafety(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100"
+              >
+                <ShieldCheck className="h-4 w-4" />
+                <span className="hidden sm:inline">Verify</span>
+              </button>
+            </header>
+
+            <div className="flex-1 space-y-2.5 overflow-y-auto px-3 py-4 sm:px-6">
+              {loadingMsgs && (
+                <div className="flex justify-center py-8">
+                  <Loader2 className="h-5 w-5 animate-spin text-pink-500" />
+                </div>
+              )}
+              {messages.map((msg) => (
+                <MessageBubble
+                  key={msg.id}
+                  message={msg}
+                  isMine={msg.senderId === user?.id}
+                  decryptedContent={decryptedCache[msg.id]}
+                />
+              ))}
+              <div ref={bottomRef} />
+            </div>
+
+            <form
+              onSubmit={handleSendText}
+              className="safe-bottom flex items-center gap-2 border-t border-pink-200/60 bg-white/90 px-3 py-3 backdrop-blur-xl sm:px-5"
+            >
+              <input
+                ref={fileRef}
+                type="file"
+                accept="image/*,video/*"
+                className="hidden"
+                onChange={handleFileSelect}
+              />
+              <button
+                type="button"
+                disabled={uploading}
+                onClick={() => fileRef.current?.click()}
+                title="Send Photo or Video"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-pink-50 text-pink-600 transition hover:bg-pink-100 disabled:opacity-50"
+              >
+                {uploading ? <Loader2 className="h-5 w-5 animate-spin" /> : <ImagePlus className="h-5 w-5" />}
+              </button>
+
+              <input
+                value={text}
+                onChange={(e) => handleTyping(e.target.value)}
+                placeholder="Write something sweet..."
+                className="flex-1 rounded-2xl border border-pink-200 bg-[#fff5f8] px-4 py-2.5 text-sm text-[#2a1824] placeholder-pink-300 outline-none focus:border-pink-400"
+              />
+
+              <button
+                type="submit"
+                disabled={!text.trim() || sending}
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-pink-500 to-rose-500 text-white shadow-md shadow-pink-300/60 transition hover:brightness-105 disabled:opacity-40"
+              >
+                {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+              </button>
+            </form>
+          </>
+        )}
+      </section>
+
+      <NewChatModal
+        open={showNewChat}
+        onClose={() => setShowNewChat(false)}
+        onCreated={async (conv) => {
+          await loadConversations();
+          setActiveConversation(conv.id);
+        }}
+      />
+
+      <SafetyNumberModal
+        open={showSafety}
+        onClose={() => setShowSafety(false)}
+        peer={activePeer}
+        myPubKey={keyBundle?.identityPublicKey}
+        peerPubKey={peerPubKey}
+      />
+    </div>
+  );
+}

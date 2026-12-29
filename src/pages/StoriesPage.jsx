@@ -1,0 +1,336 @@
+import { useEffect, useState, useRef } from 'react';
+import { Link } from 'react-router-dom';
+import { Plus, X, Trash2, Eye, Loader2, Lock, Camera } from 'lucide-react';
+import { toast } from 'sonner';
+import { storiesApi, mediaApi, conversationsApi, keysApi } from '../api/endpoints.js';
+import { useAuthStore } from '../store/authStore.js';
+import { useChatStore } from '../store/chatStore.js';
+import { compressImage, encryptMediaBlob, decryptMediaBlob } from '../crypto/mediaCipher.js';
+import { encryptForRecipient, decryptFromSender } from '../crypto/messageCipher.js';
+import { cn, formatRelativeTime, getInitials } from '../utils/cn.js';
+
+export default function StoriesPage() {
+  const user = useAuthStore((s) => s.user);
+  const keyBundle = useAuthStore((s) => s.keyBundle);
+  const clearStoryBadge = useChatStore((s) => s.clearStoryBadge);
+  const snapBadge = useChatStore((s) => s.snapBadge);
+
+  const [feed, setFeed] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [uploading, setUploading] = useState(false);
+  const [activeGroup, setActiveGroup] = useState(null);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [mediaUrl, setMediaUrl] = useState(null);
+  const [mediaLoading, setMediaLoading] = useState(false);
+
+  const fileRef = useRef(null);
+
+  const loadFeed = async () => {
+    try {
+      const data = await storiesApi.feed();
+      setFeed(data);
+    } catch {
+      // ignore
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    clearStoryBadge();
+    loadFeed();
+  }, [clearStoryBadge]);
+
+  useEffect(() => {
+    if (!activeGroup) return;
+    const story = activeGroup.stories[activeIndex];
+    if (!story) return;
+
+    let cancelled = false;
+    let createdUrl = null;
+
+    (async () => {
+      setMediaLoading(true);
+      setMediaUrl(null);
+      try {
+        const wrapped = JSON.parse(story.wrappedStoryKey);
+        const keyPayloadJson = await decryptFromSender(
+          wrapped.ciphertext,
+          wrapped.iv,
+          wrapped.senderEphKey,
+          keyBundle.identityPrivateKey
+        );
+        const { mediaKey, mimeType } = JSON.parse(keyPayloadJson);
+        const signed = await mediaApi.presignDownload(story.objectKey);
+        const encBuf = await mediaApi.downloadEncryptedBlob(signed);
+        createdUrl = await decryptMediaBlob(encBuf, mediaKey, story.iv, mimeType);
+        if (!cancelled) setMediaUrl(createdUrl);
+
+        if (!activeGroup.isOwn) {
+          storiesApi.markViewed(story.id).catch(() => {});
+        }
+      } catch {
+        toast.error('Couldn\'t open this status');
+      } finally {
+        if (!cancelled) setMediaLoading(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
+    };
+  }, [activeGroup, activeIndex, keyBundle?.identityPrivateKey]);
+
+  const handleUploadStory = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file || !keyBundle) return;
+    e.target.value = '';
+    setUploading(true);
+
+    try {
+      const prepared = file.type.startsWith('image/') ? await compressImage(file) : file;
+      const { encryptedBlob, mediaKey, iv, mimeType } = await encryptMediaBlob(prepared);
+      const signed = await mediaApi.presignUpload('story', encryptedBlob.size);
+      const objectKey = await mediaApi.uploadEncryptedBlob(signed, encryptedBlob);
+
+      const convs = await conversationsApi.list().catch(() => []);
+      const viewerMap = new Map();
+      viewerMap.set(user.id, keyBundle.identityPublicKey);
+
+      for (const c of convs) {
+        const peer = c.peers?.[0];
+        if (!peer) continue;
+        try {
+          const bundle = await keysApi.getBundle(peer.id);
+          viewerMap.set(peer.id, bundle.identityPublicKey);
+        } catch {
+          // peer has no published E2EE key yet
+        }
+      }
+
+      const keyPayload = JSON.stringify({ mediaKey, mimeType });
+      const wrappedKeys = await Promise.all(
+        Array.from(viewerMap.entries()).map(async ([viewerId, pubKey]) => {
+          const wrapped = await encryptForRecipient(keyPayload, pubKey);
+          return { viewerId, wrappedStoryKey: JSON.stringify(wrapped) };
+        })
+      );
+
+      await storiesApi.create({
+        objectKey,
+        mediaType: file.type.startsWith('video/') ? 'VIDEO' : 'IMAGE',
+        iv,
+        visibility: 'ALL',
+        wrappedKeys,
+      });
+
+      toast.success('Status posted! Disappears in 24h 💗');
+      loadFeed();
+    } catch (err) {
+      toast.error(err.response?.data?.error?.message || 'Failed to upload status');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleDeleteStory = async (storyId) => {
+    try {
+      await storiesApi.remove(storyId);
+      toast.success('Status deleted');
+      setActiveGroup(null);
+      loadFeed();
+    } catch {
+      toast.error('Failed to delete status');
+    }
+  };
+
+  const currentStory = activeGroup?.stories[activeIndex];
+
+  return (
+    <div className="flex h-full w-full flex-col overflow-hidden bg-gradient-to-b from-[#fff5f8] to-[#ffedf3]">
+      {/* Polished Sticky Header */}
+      <header className="safe-top shrink-0 border-b border-pink-200/60 bg-white/90 px-4 py-3.5 shadow-[0_4px_20px_-12px_rgba(219,39,119,0.2)] backdrop-blur-xl sm:px-6">
+        <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-2">
+          <div>
+            <h1 className="font-display text-xl leading-none font-bold text-[#2a1824] sm:text-2xl">
+              Status
+            </h1>
+            <p className="mt-1 flex items-center gap-1 text-[11px] font-medium text-[#7a586b]">
+              <Lock className="h-3 w-3 text-emerald-600" />
+              Disappears after 24 hours
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <Link
+              to="/snaps"
+              className="relative inline-flex items-center gap-1.5 rounded-2xl border border-pink-200 bg-pink-50/70 px-3 py-2 text-xs font-semibold text-pink-600 transition hover:bg-pink-100"
+            >
+              <Camera className="h-4 w-4" />
+              <span className="hidden sm:inline">Daily Snaps</span>
+              <span className="sm:hidden">Snaps</span>
+              {snapBadge > 0 && (
+                <span className="ml-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-[9px] font-bold text-white">
+                  {snapBadge}
+                </span>
+              )}
+            </Link>
+
+            <input
+              ref={fileRef}
+              type="file"
+              accept="image/*,video/*"
+              className="hidden"
+              onChange={handleUploadStory}
+            />
+            <button
+              disabled={uploading}
+              onClick={() => fileRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded-2xl bg-gradient-to-r from-pink-500 to-rose-500 px-3.5 py-2 text-xs font-bold text-white shadow-md shadow-pink-300/60 transition hover:brightness-105 active:scale-95 disabled:opacity-60"
+            >
+              {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
+              Add
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <div className="flex-1 overflow-y-auto p-5 pb-28 sm:p-8 md:pb-8">
+      <div className="mx-auto w-full max-w-4xl">
+
+        {loading && (
+          <div className="flex justify-center py-20">
+            <Loader2 className="h-6 w-6 animate-spin text-pink-500" />
+          </div>
+        )}
+
+        {!loading && feed.length === 0 && (
+          <div className="glass rounded-3xl p-12 text-center">
+            <p className="text-sm font-semibold text-[#5b3d4e]">No active status updates yet</p>
+            <p className="mt-1 text-xs text-[#8e6e80]">
+              Share a photo or video — only your friends can see it for 24 hours.
+            </p>
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4">
+          {feed.map((group) => (
+            <button
+              key={group.author.id}
+              onClick={() => {
+                setActiveGroup(group);
+                setActiveIndex(0);
+              }}
+              className="glass flex flex-col items-center rounded-3xl p-5 transition hover:-translate-y-0.5 hover:bg-white"
+            >
+              <div
+                className={cn(
+                  'mb-3 rounded-full p-[3px]',
+                  group.hasUnviewed || group.isOwn ? 'story-ring' : 'bg-pink-200'
+                )}
+              >
+                <div className="flex h-16 w-16 items-center justify-center rounded-full border-2 border-white bg-pink-50 text-lg font-bold text-pink-700">
+                  {getInitials(group.author.displayName || group.author.username)}
+                </div>
+              </div>
+              <span className="truncate text-sm font-semibold text-[#2a1824]">
+                {group.isOwn ? 'Your Status' : group.author.displayName || group.author.username}
+              </span>
+              <span className="mt-0.5 text-[11px] text-[#8e6e80]">
+                {group.stories.length} update{group.stories.length > 1 ? 's' : ''}
+              </span>
+            </button>
+          ))}
+        </div>
+      </div>
+      </div>
+
+      {/* Fullscreen Viewer */}
+      {activeGroup && currentStory && (
+        <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-pink-950/85 p-4 backdrop-blur-md">
+          <div className="relative flex h-full max-h-[88dvh] w-full max-w-md flex-col overflow-hidden rounded-3xl bg-black shadow-2xl">
+            <div className="absolute top-3 right-3 left-3 z-20 flex gap-1.5">
+              {activeGroup.stories.map((s, idx) => (
+                <div key={s.id} className="h-1 flex-1 overflow-hidden rounded-full bg-white/30">
+                  <div
+                    className={cn(
+                      'h-full rounded-full bg-pink-300 transition-all',
+                      idx <= activeIndex ? 'w-full' : 'w-0'
+                    )}
+                  />
+                </div>
+              ))}
+            </div>
+
+            <div className="absolute top-7 right-3 left-3 z-20 flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-full bg-pink-500 text-xs font-bold text-white">
+                  {getInitials(activeGroup.author.displayName || activeGroup.author.username)}
+                </div>
+                <div>
+                  <p className="text-xs font-bold text-white">
+                    {activeGroup.isOwn ? 'Your Status' : activeGroup.author.displayName}
+                  </p>
+                  <p className="text-[10px] text-pink-100">
+                    {formatRelativeTime(currentStory.createdAt)} ago
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {activeGroup.isOwn && (
+                  <button
+                    onClick={() => handleDeleteStory(currentStory.id)}
+                    className="rounded-full bg-black/50 p-2 text-rose-300 hover:bg-rose-500/30"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                )}
+                <button
+                  onClick={() => setActiveGroup(null)}
+                  className="rounded-full bg-black/50 p-2 text-white hover:bg-white/20"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-1 items-center justify-center bg-black">
+              {mediaLoading && <Loader2 className="h-7 w-7 animate-spin text-pink-400" />}
+              {!mediaLoading && mediaUrl && currentStory.mediaType === 'VIDEO' && (
+                <video src={mediaUrl} autoPlay controls className="max-h-full w-full object-contain" />
+              )}
+              {!mediaLoading && mediaUrl && currentStory.mediaType === 'IMAGE' && (
+                <img src={mediaUrl} alt="Status" className="max-h-full w-full object-contain" />
+              )}
+            </div>
+
+            <button
+              aria-label="Previous"
+              onClick={() => setActiveIndex((i) => Math.max(0, i - 1))}
+              className="absolute inset-y-20 left-0 w-1/3"
+            />
+            <button
+              aria-label="Next"
+              onClick={() => {
+                if (activeIndex < activeGroup.stories.length - 1) {
+                  setActiveIndex((i) => i + 1);
+                } else {
+                  setActiveGroup(null);
+                }
+              }}
+              className="absolute inset-y-20 right-0 w-1/3"
+            />
+
+            {activeGroup.isOwn && (
+              <div className="flex items-center justify-center gap-1.5 bg-pink-950/90 py-3 text-xs text-pink-100">
+                <Eye className="h-4 w-4 text-pink-300" />
+                {currentStory.viewCount ?? 0} views
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
