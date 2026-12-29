@@ -1,6 +1,5 @@
 import { useEffect, useState, useRef } from 'react';
-import { Link } from 'react-router-dom';
-import { Plus, X, Trash2, Eye, Loader2, Lock, Camera } from 'lucide-react';
+import { Plus, X, Trash2, Eye, Loader2, Lock } from 'lucide-react';
 import { toast } from 'sonner';
 import { storiesApi, mediaApi, conversationsApi, keysApi } from '../api/endpoints.js';
 import { useAuthStore } from '../store/authStore.js';
@@ -20,7 +19,6 @@ export default function StoriesPage() {
     setStoriesFeed,
     isStale,
     clearStoryBadge,
-    snapBadge,
   } = useChatStore();
 
   const [loading, setLoading] = useState(() => feed.length === 0);
@@ -234,20 +232,6 @@ export default function StoriesPage() {
           </div>
 
           <div className="flex items-center gap-2">
-            <Link
-              to="/snaps"
-              className="relative inline-flex items-center gap-1.5 rounded-2xl border border-pink-200 bg-pink-50/70 px-3 py-2 text-xs font-semibold text-pink-600 transition hover:bg-pink-100"
-            >
-              <Camera className="h-4 w-4" />
-              <span className="hidden sm:inline">Daily Snaps</span>
-              <span className="sm:hidden">Snaps</span>
-              {snapBadge > 0 && (
-                <span className="ml-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-[9px] font-bold text-white">
-                  {snapBadge}
-                </span>
-              )}
-            </Link>
-
             <input
               ref={fileRef}
               type="file"
@@ -258,10 +242,10 @@ export default function StoriesPage() {
             <button
               disabled={uploading}
               onClick={() => fileRef.current?.click()}
-              className="inline-flex items-center gap-1.5 rounded-2xl bg-gradient-to-r from-pink-500 to-rose-500 px-3.5 py-2 text-xs font-bold text-white shadow-md shadow-pink-300/60 transition hover:brightness-105 active:scale-95 disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 rounded-2xl bg-gradient-to-r from-pink-500 to-rose-500 px-4 py-2 text-xs font-bold text-white shadow-md shadow-pink-300/60 transition hover:brightness-105 active:scale-95 disabled:opacity-60"
             >
               {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
-              Add
+              Add Status
             </button>
           </div>
         </div>

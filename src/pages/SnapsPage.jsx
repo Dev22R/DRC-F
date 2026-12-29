@@ -1,6 +1,5 @@
 import { useEffect, useState, useRef } from 'react';
-import { Link } from 'react-router-dom';
-import { Flame, Camera, Clock, Loader2, X, Lock, Send, ChevronLeft } from 'lucide-react';
+import { Flame, Camera, Clock, Loader2, X, Lock, Send } from 'lucide-react';
 import { toast } from 'sonner';
 import { snapsApi, mediaApi, conversationsApi, keysApi } from '../api/endpoints.js';
 import { useAuthStore } from '../store/authStore.js';
@@ -166,14 +165,7 @@ export default function SnapsPage() {
     <div className="flex h-full w-full flex-col overflow-hidden bg-gradient-to-b from-[#fff5f8] to-[#ffedf3]">
       {/* Polished Sticky Header */}
       <header className="safe-top shrink-0 border-b border-pink-200/60 bg-white/90 px-4 py-3.5 shadow-[0_4px_20px_-12px_rgba(219,39,119,0.2)] backdrop-blur-xl sm:px-6">
-        <div className="mx-auto flex w-full max-w-4xl items-center gap-3">
-          <Link
-            to="/status"
-            aria-label="Back to Status"
-            className="flex h-9 w-9 items-center justify-center rounded-xl bg-pink-50 text-pink-600 transition hover:bg-pink-100"
-          >
-            <ChevronLeft className="h-5 w-5" />
-          </Link>
+        <div className="mx-auto flex w-full max-w-4xl items-center justify-between">
           <div>
             <h1 className="font-display text-xl leading-none font-bold text-[#2a1824] sm:text-2xl">
               Daily Snaps

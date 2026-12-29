@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { NavLink, Outlet, useMatch } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { MessageCircleHeart, CircleDashed, UserRound, Heart } from 'lucide-react';
+import { MessageCircleHeart, CircleDashed, Camera, UserRound, Heart } from 'lucide-react';
 import { useChatStore } from '../../store/chatStore.js';
 import { useAuthStore } from '../../store/authStore.js';
 import { getSocket } from '../../services/socket.js';
@@ -48,7 +48,8 @@ export default function AppShell() {
 
   const navItems = [
     { to: '/chats', label: 'Chats', icon: MessageCircleHeart, badge: 0 },
-    { to: '/status', label: 'Status', icon: CircleDashed, badge: storyBadge + snapBadge },
+    { to: '/status', label: 'Status', icon: CircleDashed, badge: storyBadge },
+    { to: '/snaps', label: 'Snaps', icon: Camera, badge: snapBadge },
     { to: '/profile', label: 'Profile', icon: UserRound, badge: 0 },
   ];
 
@@ -109,8 +110,8 @@ export default function AppShell() {
 
       {/* Mobile Bottom Floating Pill Navigation Bar (hidden inside an open chat) */}
       {!hideMobileNav && (
-        <div className="safe-bottom pointer-events-none fixed right-0 bottom-0 left-0 z-30 flex justify-center px-4 pb-3 md:hidden">
-          <nav className="pointer-events-auto flex w-full max-w-sm items-center justify-around rounded-3xl border border-pink-200/80 bg-white/92 px-3 py-2 shadow-[0_12px_36px_-10px_rgba(219,39,119,0.28)] backdrop-blur-xl">
+        <div className="safe-bottom pointer-events-none fixed right-0 bottom-0 left-0 z-30 flex justify-center px-3 pb-3 md:hidden">
+          <nav className="pointer-events-auto flex w-full max-w-md items-center justify-around rounded-3xl border border-pink-200/80 bg-white/92 px-2 py-2 shadow-[0_12px_36px_-10px_rgba(219,39,119,0.28)] backdrop-blur-xl">
             {navItems.map((item) => {
               const Icon = item.icon;
               return (
@@ -130,7 +131,7 @@ export default function AppShell() {
                       )}
                       <div
                         className={cn(
-                          'relative z-10 flex items-center gap-1.5 px-3 py-1 transition-colors',
+                          'relative z-10 flex flex-col items-center gap-0.5 px-2 py-0.5 transition-colors',
                           isActive ? 'text-pink-600' : 'text-[#9b7a8c]'
                         )}
                       >
@@ -144,7 +145,7 @@ export default function AppShell() {
                         </div>
                         <span
                           className={cn(
-                            'text-xs font-semibold tracking-tight',
+                            'text-[10.5px] font-semibold tracking-tight',
                             isActive ? 'text-pink-700' : 'text-[#8e6e80]'
                           )}
                         >
