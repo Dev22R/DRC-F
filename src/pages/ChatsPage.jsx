@@ -12,6 +12,8 @@ import {
   Trash2,
   X,
   Download,
+  Palette,
+  Check,
   ArrowLeft,
   ShieldCheck,
   Loader2,
@@ -32,6 +34,7 @@ import SnapCameraModal from '../components/snaps/SnapCameraModal.jsx';
 import UploadProgressBar from '../components/ui/UploadProgressBar.jsx';
 import ConfirmModal from '../components/ui/ConfirmModal.jsx';
 import { ChatListSkeleton } from '../components/ui/Skeletons.jsx';
+import { CHAT_THEMES, getChatTheme } from '../utils/chatThemes.js';
 import { cn, formatRelativeTime, formatDateLabel, formatDuration, getInitials } from '../utils/cn.js';
 
 export default function ChatsPage() {
@@ -49,6 +52,7 @@ export default function ChatsPage() {
     removeMessageLocal,
     updateMessageStatusLocal,
     markMessageDeletedLocal,
+    updateConversationThemeLocal,
     isStale,
     setActiveConversation,
     onlineMap,
@@ -74,6 +78,7 @@ export default function ChatsPage() {
   const [uploadLabel, setUploadLabel] = useState('');
   const [showNewChat, setShowNewChat] = useState(false);
   const [showSafety, setShowSafety] = useState(false);
+  const [showThemes, setShowThemes] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [peerPubKey, setPeerPubKey] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
@@ -94,6 +99,7 @@ export default function ChatsPage() {
   const messages = activeConversationId ? messagesByConv[activeConversationId] || [] : [];
   const activeConv = conversations.find((c) => c.id === activeConversationId) || null;
   const activePeer = activeConv?.peers?.[0] || null;
+  const activeTheme = getChatTheme(activeConv?.themeKey);
   const isActiveTyping = Boolean(typingMap[activeConversationId]);
 
   const loadConversations = useCallback(
@@ -236,15 +242,24 @@ export default function ChatsPage() {
       markMessageDeletedLocal(conversationId || activeConversationId, messageId);
     };
 
+    const handleTheme = ({ conversationId, themeKey, changedBy }) => {
+      updateConversationThemeLocal(conversationId, themeKey);
+      if (conversationId === activeConversationId && changedBy !== user?.id) {
+        toast.success(`Theme changed to ${getChatTheme(themeKey).name} ✨`);
+      }
+    };
+
     socket.on('message:new', handleNew);
     socket.on('message:status', handleStatus);
     socket.on('message:deleted', handleDeleted);
+    socket.on('conversation:theme', handleTheme);
     return () => {
       socket.off('message:new', handleNew);
       socket.off('message:status', handleStatus);
       socket.off('message:deleted', handleDeleted);
+      socket.off('conversation:theme', handleTheme);
     };
-  }, [activeConversationId, appendMessage, updateMessageStatusLocal, markMessageDeletedLocal, decryptOne, loadConversations, user?.id]);
+  }, [activeConversationId, appendMessage, updateMessageStatusLocal, markMessageDeletedLocal, updateConversationThemeLocal, decryptOne, loadConversations, user?.id]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -333,6 +348,18 @@ export default function ChatsPage() {
       toast.error('Could not send message');
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleSelectTheme = async (themeKey) => {
+    if (!activeConversationId) return;
+    setShowThemes(false);
+    updateConversationThemeLocal(activeConversationId, themeKey);
+    try {
+      await conversationsApi.updateTheme(activeConversationId, themeKey);
+      toast.success(`${getChatTheme(themeKey).name} applied for both of you! ✨`);
+    } catch {
+      toast.error('Could not change chat theme');
     }
   };
 
@@ -627,16 +654,81 @@ export default function ChatsPage() {
                 </button>
               </div>
 
-              <button
-                onClick={() => setShowSafety(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100"
-              >
-                <ShieldCheck className="h-4 w-4" />
-                <span className="hidden sm:inline">Verify</span>
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setShowThemes((v) => !v)}
+                  title="Change Chat Theme (Both Users)"
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-pink-200 bg-pink-50 text-pink-600 transition hover:bg-pink-100"
+                >
+                  <Palette className="h-4 w-4" />
+                </button>
+                <button
+                  onClick={() => setShowSafety(true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100"
+                >
+                  <ShieldCheck className="h-4 w-4" />
+                  <span className="hidden sm:inline">Verify</span>
+                </button>
+              </div>
             </header>
 
-            <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto overscroll-contain px-3 py-4 sm:px-6">
+            {/* 5 Shared Chat Wallpaper / Theme Picker Strip */}
+            {showThemes && (
+              <div className="shrink-0 border-b border-pink-200/70 bg-white/95 px-4 py-3 backdrop-blur-xl">
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="text-xs font-bold text-[#2a1824]">
+                    Chat Theme <span className="font-normal text-[#8e6e80]">(changes for both of you)</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowThemes(false)}
+                    className="rounded-lg p-1 text-pink-500 hover:bg-pink-50"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <div className="flex gap-2.5 overflow-x-auto pb-0.5">
+                  {CHAT_THEMES.map((t) => {
+                    const selected = activeTheme.key === t.key;
+                    return (
+                      <button
+                        key={t.key}
+                        type="button"
+                        onClick={() => handleSelectTheme(t.key)}
+                        className={cn(
+                          'flex shrink-0 flex-col items-center gap-1 rounded-2xl p-1.5 transition',
+                          selected ? 'bg-pink-100 ring-2 ring-pink-500' : 'hover:bg-pink-50'
+                        )}
+                      >
+                        <div
+                          className={cn(
+                            'flex h-10 w-14 items-center justify-center rounded-xl bg-gradient-to-br shadow-sm',
+                            t.swatch
+                          )}
+                        >
+                          {selected && (
+                            <Check className={cn('h-4 w-4', t.dark ? 'text-white' : 'text-pink-700')} />
+                          )}
+                        </div>
+                        <span className="text-[10px] font-semibold text-[#5b3d4e]">{t.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div
+              className={cn(
+                'min-h-0 flex-1 space-y-2.5 overflow-y-auto overscroll-contain px-3 py-4 transition-colors duration-300 sm:px-6',
+                activeTheme.bgClass
+              )}
+              style={{
+                backgroundImage: activeTheme.pattern,
+                backgroundSize: activeTheme.patternSize,
+              }}
+            >
               {loadingMsgs && (
                 <div className="flex justify-center py-8">
                   <Loader2 className="h-5 w-5 animate-spin text-pink-500" />

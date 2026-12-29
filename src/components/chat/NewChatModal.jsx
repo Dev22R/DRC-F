@@ -43,8 +43,8 @@ export default function NewChatModal({ open, onClose, onCreated }) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-pink-950/30 p-4 backdrop-blur-sm">
-      <div className="glass-strong w-full max-w-md rounded-3xl p-5">
+    <div className="safe-top fixed inset-0 z-50 flex items-start justify-center bg-pink-950/30 p-4 pt-5 backdrop-blur-sm sm:pt-12">
+      <div className="glass-strong flex max-h-[82dvh] w-full max-w-md flex-col rounded-3xl p-5">
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-base font-bold text-[#2a1824]">Start a New Chat</h2>
           <button

@@ -37,6 +37,14 @@ export const useChatStore = create((set, get) => ({
     set({ conversations, conversationsFetchedAt: Date.now() });
   },
 
+  updateConversationThemeLocal(conversationId, themeKey) {
+    set((s) => ({
+      conversations: s.conversations.map((c) =>
+        c.id === conversationId ? { ...c, themeKey } : c
+      ),
+    }));
+  },
+
   setConversationMessages(conversationId, messages) {
     set((s) => ({
       messagesByConv: { ...s.messagesByConv, [conversationId]: messages },
