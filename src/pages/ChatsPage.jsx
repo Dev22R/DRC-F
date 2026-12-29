@@ -440,11 +440,13 @@ export default function ChatsPage() {
         </div>
       </section>
 
-      {/* Right Panel: Active Chat Window */}
+      {/* Right Panel: Active Chat Window (Fixed top header + fixed bottom input + middle scroll on mobile) */}
       <section
         className={cn(
-          'flex min-w-0 flex-1 flex-col bg-gradient-to-b from-[#fff5f8] to-[#ffedf3]',
-          activeConversationId ? 'flex' : 'hidden md:flex'
+          'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-gradient-to-b from-[#fff5f8] to-[#ffedf3]',
+          activeConversationId
+            ? 'fixed inset-0 z-40 h-dvh w-full md:static md:z-auto md:h-full'
+            : 'hidden md:flex'
         )}
       >
         {!activeConv ? (
@@ -459,7 +461,7 @@ export default function ChatsPage() {
           </div>
         ) : (
           <>
-            <header className="safe-top flex items-center justify-between border-b border-pink-200/60 bg-white/85 px-3 py-3 backdrop-blur-xl sm:px-5">
+            <header className="safe-top flex shrink-0 items-center justify-between border-b border-pink-200/60 bg-white/95 px-3 py-3 shadow-[0_4px_20px_-14px_rgba(219,39,119,0.25)] backdrop-blur-xl sm:px-5">
               <div className="flex items-center gap-3">
                 <button
                   onClick={() => setActiveConversation(null)}
@@ -498,7 +500,7 @@ export default function ChatsPage() {
               </button>
             </header>
 
-            <div className="flex-1 space-y-2.5 overflow-y-auto px-3 py-4 sm:px-6">
+            <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto overscroll-contain px-3 py-4 sm:px-6">
               {loadingMsgs && (
                 <div className="flex justify-center py-8">
                   <Loader2 className="h-5 w-5 animate-spin text-pink-500" />
@@ -516,14 +518,14 @@ export default function ChatsPage() {
             </div>
 
             {uploading && (
-              <div className="px-3 pb-2 sm:px-5">
+              <div className="shrink-0 bg-[#ffedf3] px-3 pb-2 sm:px-5">
                 <UploadProgressBar progress={uploadProgress} label={uploadLabel} />
               </div>
             )}
 
             <form
               onSubmit={handleSendText}
-              className="safe-bottom flex items-center gap-2 border-t border-pink-200/60 bg-white/90 px-3 py-3 backdrop-blur-xl sm:px-5"
+              className="safe-bottom flex shrink-0 items-center gap-2 border-t border-pink-200/60 bg-white/95 px-3 py-3 shadow-[0_-4px_20px_-14px_rgba(219,39,119,0.2)] backdrop-blur-xl sm:px-5"
             >
               <input
                 ref={fileRef}
