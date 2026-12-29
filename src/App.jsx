@@ -13,6 +13,7 @@ import ChatsPage from './pages/ChatsPage.jsx';
 import StoriesPage from './pages/StoriesPage.jsx';
 import SnapsPage from './pages/SnapsPage.jsx';
 import SettingsPage from './pages/SettingsPage.jsx';
+import IosInstallBanner from './components/ui/IosInstallBanner.jsx';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -87,6 +88,7 @@ export default function App() {
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
         <AppRouter />
+        <IosInstallBanner />
         <Toaster
           theme="light"
           position="top-center"
