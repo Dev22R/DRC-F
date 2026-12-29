@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { NavLink, Outlet, useLocation } from 'react-router-dom';
+import { NavLink, Outlet, useMatch } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { MessageCircleHeart, CircleDashed, UserRound, Heart } from 'lucide-react';
 import { useChatStore } from '../../store/chatStore.js';
@@ -9,9 +9,8 @@ import { cn, getInitials } from '../../utils/cn.js';
 
 export default function AppShell() {
   const user = useAuthStore((s) => s.user);
-  const location = useLocation();
+  const inOpenChat = Boolean(useMatch('/chats/:conversationId'));
   const {
-    activeConversationId,
     setOnline,
     setTyping,
     storyBadge,
@@ -20,7 +19,7 @@ export default function AppShell() {
     bumpSnapBadge,
   } = useChatStore();
 
-  const hideMobileNav = location.pathname.startsWith('/chats') && Boolean(activeConversationId);
+  const hideMobileNav = inOpenChat;
 
   useEffect(() => {
     const socket = getSocket();

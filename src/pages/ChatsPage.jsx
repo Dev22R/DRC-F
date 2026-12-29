@@ -1,10 +1,12 @@
 import { useEffect, useState, useRef, useCallback } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
 import {
   Search,
   MessageSquarePlus,
   Lock,
   Send,
-  ImagePlus,
+  Paperclip,
+  Camera,
   ArrowLeft,
   ShieldCheck,
   Loader2,
@@ -21,10 +23,13 @@ import { localDb } from '../db/localDb.js';
 import MessageBubble from '../components/chat/MessageBubble.jsx';
 import NewChatModal from '../components/chat/NewChatModal.jsx';
 import SafetyNumberModal from '../components/chat/SafetyNumberModal.jsx';
+import SnapCameraModal from '../components/snaps/SnapCameraModal.jsx';
 import UploadProgressBar from '../components/ui/UploadProgressBar.jsx';
 import { cn, formatRelativeTime, getInitials } from '../utils/cn.js';
 
 export default function ChatsPage() {
+  const navigate = useNavigate();
+  const { conversationId: routeConversationId } = useParams();
   const user = useAuthStore((s) => s.user);
   const keyBundle = useAuthStore((s) => s.keyBundle);
   const {
@@ -35,13 +40,19 @@ export default function ChatsPage() {
     appendMessage,
     updateMessageStatusLocal,
     isStale,
-    activeConversationId,
     setActiveConversation,
     onlineMap,
     typingMap,
     decryptedCache,
     cacheDecrypted,
   } = useChatStore();
+
+  const activeConversationId = routeConversationId || null;
+
+  // Keep store in sync with URL param
+  useEffect(() => {
+    setActiveConversation(activeConversationId);
+  }, [activeConversationId, setActiveConversation]);
 
   const [search, setSearch] = useState('');
   const [loadingList, setLoadingList] = useState(() => conversations.length === 0);
@@ -53,6 +64,7 @@ export default function ChatsPage() {
   const [uploadLabel, setUploadLabel] = useState('');
   const [showNewChat, setShowNewChat] = useState(false);
   const [showSafety, setShowSafety] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
   const [peerPubKey, setPeerPubKey] = useState(null);
 
   const fileRef = useRef(null);
@@ -286,13 +298,11 @@ export default function ChatsPage() {
     }, 1500);
   };
 
-  const handleFileSelect = async (e) => {
-    const file = e.target.files?.[0];
+  const sendChatFile = async (file) => {
     if (!file || !activeConversationId) return;
-    e.target.value = '';
     setUploading(true);
     setUploadProgress(5);
-    setUploadLabel('Preparing photo/video...');
+    setUploadLabel('Preparing file...');
     try {
       const prepared = file.type.startsWith('image/') ? await compressImage(file) : file;
       setUploadProgress(15);
@@ -305,18 +315,36 @@ export default function ChatsPage() {
       });
       setUploadProgress(98);
       setUploadLabel('Sending...');
-      const metaJson = JSON.stringify({ objectKey, mediaKey, iv, mimeType });
-      const msgType = file.type.startsWith('video/') ? 'VIDEO' : 'IMAGE';
+
+      let msgType = 'FILE';
+      if (file.type.startsWith('image/')) msgType = 'IMAGE';
+      else if (file.type.startsWith('video/')) msgType = 'VIDEO';
+      else if (file.type.startsWith('audio/')) msgType = 'VOICE';
+
+      const metaJson = JSON.stringify({
+        objectKey,
+        mediaKey,
+        iv,
+        mimeType: mimeType || file.type || 'application/octet-stream',
+        fileName: file.name || undefined,
+        fileSize: file.size || undefined,
+      });
       await sendEncryptedPayload(msgType, metaJson);
       setUploadProgress(100);
-      toast.success('Photo/Video sent privately! 💗');
+      toast.success('Sent privately! 💗');
     } catch {
-      toast.error('Could not send photo/video');
+      toast.error('Could not send file');
     } finally {
       setUploading(false);
       setUploadProgress(0);
       setUploadLabel('');
     }
+  };
+
+  const handleFileSelect = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    await sendChatFile(file);
   };
 
   const filteredConvs = conversations.filter((c) => {
@@ -394,7 +422,7 @@ export default function ChatsPage() {
             return (
               <button
                 key={conv.id}
-                onClick={() => setActiveConversation(conv.id)}
+                onClick={() => navigate(`/chats/${conv.id}`)}
                 className={cn(
                   'flex w-full items-center gap-3 rounded-2xl px-3 py-3 text-left transition',
                   active
@@ -464,7 +492,7 @@ export default function ChatsPage() {
             <header className="safe-top flex shrink-0 items-center justify-between border-b border-pink-200/60 bg-white/95 px-3 py-3 shadow-[0_4px_20px_-14px_rgba(219,39,119,0.25)] backdrop-blur-xl sm:px-5">
               <div className="flex items-center gap-3">
                 <button
-                  onClick={() => setActiveConversation(null)}
+                  onClick={() => navigate('/chats')}
                   className="rounded-xl p-1.5 text-pink-600 hover:bg-pink-50 md:hidden"
                 >
                   <ArrowLeft className="h-5 w-5" />
@@ -530,7 +558,7 @@ export default function ChatsPage() {
               <input
                 ref={fileRef}
                 type="file"
-                accept="image/*,video/*"
+                accept="image/*,video/*,audio/*,application/pdf,.pdf"
                 className="hidden"
                 onChange={handleFileSelect}
               />
@@ -538,10 +566,20 @@ export default function ChatsPage() {
                 type="button"
                 disabled={uploading}
                 onClick={() => fileRef.current?.click()}
-                title="Send Photo or Video"
+                title="Send Photo, Video, Audio or PDF"
                 className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-pink-50 text-pink-600 transition hover:bg-pink-100 disabled:opacity-50"
               >
-                {uploading ? <Loader2 className="h-5 w-5 animate-spin" /> : <ImagePlus className="h-5 w-5" />}
+                {uploading ? <Loader2 className="h-5 w-5 animate-spin" /> : <Paperclip className="h-5 w-5" />}
+              </button>
+
+              <button
+                type="button"
+                disabled={uploading}
+                onClick={() => setCameraOpen(true)}
+                title="Take Photo with Camera"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-pink-50 text-pink-600 transition hover:bg-pink-100 disabled:opacity-50"
+              >
+                <Camera className="h-5 w-5" />
               </button>
 
               <input
@@ -568,7 +606,7 @@ export default function ChatsPage() {
         onClose={() => setShowNewChat(false)}
         onCreated={async (conv) => {
           await loadConversations(true);
-          setActiveConversation(conv.id);
+          navigate(`/chats/${conv.id}`);
         }}
       />
 
@@ -578,6 +616,13 @@ export default function ChatsPage() {
         peer={activePeer}
         myPubKey={keyBundle?.identityPublicKey}
         peerPubKey={peerPubKey}
+      />
+
+      <SnapCameraModal
+        open={cameraOpen}
+        onClose={() => setCameraOpen(false)}
+        onCapture={sendChatFile}
+        onPickGallery={() => fileRef.current?.click()}
       />
     </div>
   );

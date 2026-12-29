@@ -1,10 +1,26 @@
 import { useEffect, useState } from 'react';
-import { Check, CheckCheck, Lock, Loader2, Image as ImageIcon } from 'lucide-react';
+import {
+  Check,
+  CheckCheck,
+  Lock,
+  Loader2,
+  Image as ImageIcon,
+  FileText,
+  Download,
+  Music,
+} from 'lucide-react';
 import { mediaApi } from '../../api/endpoints.js';
 import { decryptMediaBlob } from '../../crypto/mediaCipher.js';
 import { cn, formatTime } from '../../utils/cn.js';
 
-function EncryptedMediaView({ meta }) {
+function formatBytes(bytes) {
+  if (!bytes) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function EncryptedMediaView({ meta, messageType, isMine }) {
   const [blobUrl, setBlobUrl] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
@@ -33,18 +49,58 @@ function EncryptedMediaView({ meta }) {
 
   if (loading) {
     return (
-      <div className="flex h-44 w-56 items-center justify-center rounded-xl bg-pink-50">
-        <Loader2 className="h-5 w-5 animate-spin text-pink-500" />
+      <div className={cn('flex h-20 w-52 items-center justify-center rounded-xl', isMine ? 'bg-white/15' : 'bg-pink-50')}>
+        <Loader2 className={cn('h-5 w-5 animate-spin', isMine ? 'text-white' : 'text-pink-500')} />
       </div>
     );
   }
 
   if (error || !blobUrl) {
     return (
-      <div className="flex h-28 w-52 items-center justify-center gap-2 rounded-xl bg-pink-50 text-xs text-pink-700">
+      <div className={cn('flex h-20 w-52 items-center justify-center gap-2 rounded-xl text-xs', isMine ? 'bg-white/15 text-pink-100' : 'bg-pink-50 text-pink-700')}>
         <ImageIcon className="h-4 w-4" />
-        Couldn&apos;t load photo
+        Couldn&apos;t load file
       </div>
+    );
+  }
+
+  if (messageType === 'VOICE' || meta.mimeType?.startsWith('audio/')) {
+    return (
+      <div className="flex w-60 flex-col gap-1.5 py-0.5 sm:w-64">
+        <div className="flex items-center gap-1.5 text-[11px] font-medium opacity-90">
+          <Music className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">{meta.fileName || 'Audio message'}</span>
+        </div>
+        <audio src={blobUrl} controls className="h-9 w-full" />
+      </div>
+    );
+  }
+
+  if (messageType === 'FILE' || meta.mimeType === 'application/pdf' || meta.mimeType?.startsWith('application/')) {
+    return (
+      <a
+        href={blobUrl}
+        download={meta.fileName || 'document.pdf'}
+        target="_blank"
+        rel="noreferrer"
+        className={cn(
+          'flex w-60 items-center gap-3 rounded-xl px-3 py-2.5 transition sm:w-64',
+          isMine
+            ? 'bg-white/15 text-white hover:bg-white/25'
+            : 'border border-pink-100 bg-pink-50/70 text-[#2a1824] hover:bg-pink-100/70'
+        )}
+      >
+        <div className={cn('flex h-10 w-10 shrink-0 items-center justify-center rounded-xl', isMine ? 'bg-white/20' : 'bg-rose-100 text-rose-500')}>
+          <FileText className="h-5 w-5" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-xs font-semibold">{meta.fileName || 'Document.pdf'}</p>
+          <p className={cn('text-[10px]', isMine ? 'text-pink-100' : 'text-[#8e6e80]')}>
+            {formatBytes(meta.fileSize) || 'Tap to open'}
+          </p>
+        </div>
+        <Download className="h-4 w-4 shrink-0 opacity-85" />
+      </a>
     );
   }
 
@@ -53,12 +109,12 @@ function EncryptedMediaView({ meta }) {
   }
 
   return (
-    <img src={blobUrl} alt="Encrypted attachment" className="max-h-72 w-full rounded-xl object-cover" />
+    <img src={blobUrl} alt="Attachment" className="max-h-72 w-full rounded-xl object-cover" />
   );
 }
 
 export default function MessageBubble({ message, isMine, decryptedContent }) {
-  const isMedia = message.messageType === 'IMAGE' || message.messageType === 'VIDEO';
+  const isMedia = ['IMAGE', 'VIDEO', 'VOICE', 'FILE'].includes(message.messageType);
 
   let mediaMeta = null;
   if (isMedia && typeof decryptedContent === 'string') {
@@ -81,7 +137,7 @@ export default function MessageBubble({ message, isMine, decryptedContent }) {
       >
         {isMedia && mediaMeta?.objectKey ? (
           <div className="mb-1 overflow-hidden rounded-xl">
-            <EncryptedMediaView meta={mediaMeta} />
+            <EncryptedMediaView meta={mediaMeta} messageType={message.messageType} isMine={isMine} />
             {mediaMeta.caption && <p className="mt-1.5 text-sm leading-relaxed">{mediaMeta.caption}</p>}
           </div>
         ) : (

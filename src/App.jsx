@@ -70,6 +70,7 @@ function AppRouter() {
       <Route element={<AppShell />}>
         <Route path="/" element={<Navigate to="/chats" replace />} />
         <Route path="/chats" element={<ChatsPage />} />
+        <Route path="/chats/:conversationId" element={<ChatsPage />} />
         <Route path="/status" element={<StoriesPage />} />
         <Route path="/stories" element={<Navigate to="/status" replace />} />
         <Route path="/snaps" element={<SnapsPage />} />
