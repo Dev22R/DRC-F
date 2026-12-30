@@ -1,13 +1,31 @@
 import { create } from 'zustand';
+import { clearMediaCache } from '../utils/mediaCache.js';
 
-const DEFAULT_STALE_MS = 30 * 1000; // 30s client cache — avoids redundant refetches on tab switch
+const DEFAULT_STALE_MS = 30 * 1000;
+const CONVS_STORAGE_KEY = 'love_space_convs_v1';
+
+function readCachedConvs() {
+  try {
+    const raw = localStorage.getItem(CONVS_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeCachedConvs(convs) {
+  try {
+    localStorage.setItem(CONVS_STORAGE_KEY, JSON.stringify(convs));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 /**
- * Centralized client cache store (conversations, messages, status feed,
- * snaps inbox, streaks, online presence, typing & decrypted cache).
+ * Centralized client cache store (persisted conversations + instant media cache).
  */
 export const useChatStore = create((set, get) => ({
-  conversations: [],
+  conversations: readCachedConvs(),
   conversationsFetchedAt: 0,
 
   messagesByConv: {}, // { conversationId: Message[] }
@@ -34,18 +52,18 @@ export const useChatStore = create((set, get) => ({
   },
 
   setConversations(conversations) {
+    writeCachedConvs(conversations);
     set({ conversations, conversationsFetchedAt: Date.now() });
   },
 
   upsertConversation(conv) {
     set((s) => {
       const exists = s.conversations.some((c) => c.id === conv.id);
-      if (exists) {
-        return {
-          conversations: s.conversations.map((c) => (c.id === conv.id ? { ...c, ...conv } : c)),
-        };
-      }
-      return { conversations: [conv, ...s.conversations] };
+      const next = exists
+        ? s.conversations.map((c) => (c.id === conv.id ? { ...c, ...conv } : c))
+        : [conv, ...s.conversations];
+      writeCachedConvs(next);
+      return { conversations: next };
     });
   },
 
@@ -195,6 +213,12 @@ export const useChatStore = create((set, get) => ({
   },
 
   resetCache() {
+    try {
+      localStorage.removeItem(CONVS_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+    clearMediaCache();
     set({
       conversations: [],
       conversationsFetchedAt: 0,

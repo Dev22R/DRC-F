@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { X, Download, ChevronLeft, ChevronRight, Loader2 } from 'lucide-react';
 import { mediaApi } from '../../api/endpoints.js';
 import { decryptMediaBlob } from '../../crypto/mediaCipher.js';
+import { getCachedMediaUrl, setCachedMediaUrl } from '../../utils/mediaCache.js';
 
 /**
  * Fullscreen swipeable image gallery lightbox for chat photos.
@@ -17,17 +18,17 @@ export default function ChatLightbox({ items = [], initialIndex = 0, onClose }) 
   const hasPrev = index > 0;
   const hasNext = index < items.length - 1;
 
-  // Load & decrypt active photo (uses direct cachedUrl if provided)
+  // Load & decrypt active photo (0ms from memory cache when available!)
   useEffect(() => {
     if (!current) return;
-    if (current.cachedUrl) {
-      setBlobUrl(current.cachedUrl);
+    const cached = current.cachedUrl || getCachedMediaUrl(current.objectKey);
+    if (cached) {
+      setBlobUrl(cached);
       setLoading(false);
       return;
     }
 
     let active = true;
-    let createdUrl = null;
     setLoading(true);
     setBlobUrl(null);
 
@@ -35,7 +36,8 @@ export default function ChatLightbox({ items = [], initialIndex = 0, onClose }) 
       try {
         const signed = await mediaApi.presignDownload(current.objectKey);
         const encBuf = await mediaApi.downloadEncryptedBlob(signed);
-        createdUrl = await decryptMediaBlob(encBuf, current.mediaKey, current.iv, current.mimeType);
+        const createdUrl = await decryptMediaBlob(encBuf, current.mediaKey, current.iv, current.mimeType);
+        setCachedMediaUrl(current.objectKey, createdUrl);
         if (active) setBlobUrl(createdUrl);
       } catch {
         if (active) setBlobUrl(null);
@@ -46,7 +48,6 @@ export default function ChatLightbox({ items = [], initialIndex = 0, onClose }) 
 
     return () => {
       active = false;
-      if (createdUrl) URL.revokeObjectURL(createdUrl);
     };
   }, [current]);
 

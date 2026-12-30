@@ -415,11 +415,30 @@ export default function ChatsPage() {
 
   const handleReact = async (messageId, emoji) => {
     if (!activeConversationId) return;
+    const targetMsg = messages.find((m) => m.id === messageId);
+    const prevReactions = targetMsg?.reactions || [];
+
+    // Instant 0ms optimistic reaction update!
+    const existingMine = prevReactions.find((r) => r.userId === user?.id);
+    let nextReactions;
+    if (existingMine && existingMine.emoji === emoji) {
+      nextReactions = prevReactions.filter((r) => r.userId !== user?.id);
+    } else if (existingMine) {
+      nextReactions = prevReactions.map((r) =>
+        r.userId === user?.id ? { ...r, emoji } : r
+      );
+    } else {
+      nextReactions = [...prevReactions, { userId: user?.id, emoji }];
+    }
+    updateMessageReactionsLocal(activeConversationId, messageId, nextReactions);
+
+    // Sync quietly with backend in the background
     try {
       const res = await conversationsApi.reactMessage(activeConversationId, messageId, emoji);
       updateMessageReactionsLocal(activeConversationId, messageId, res.reactions);
     } catch {
-      toast.error('Could not add reaction');
+      updateMessageReactionsLocal(activeConversationId, messageId, prevReactions);
+      toast.error('Could not save reaction');
     }
   };
 

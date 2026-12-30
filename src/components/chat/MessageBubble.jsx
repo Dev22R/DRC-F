@@ -11,10 +11,10 @@ import {
   Music,
   Trash2,
   Ban,
-  SmilePlus,
 } from 'lucide-react';
 import { mediaApi } from '../../api/endpoints.js';
 import { decryptMediaBlob } from '../../crypto/mediaCipher.js';
+import { getCachedMediaUrl, setCachedMediaUrl } from '../../utils/mediaCache.js';
 import { cn, formatTime } from '../../utils/cn.js';
 
 const QUICK_EMOJIS = ['❤️', '😂', '😍', '🔥', '😢', '👍'];
@@ -27,18 +27,25 @@ function formatBytes(bytes) {
 }
 
 function EncryptedMediaView({ meta, messageType, messageId, isMine, onOpenLightbox }) {
-  const [blobUrl, setBlobUrl] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [blobUrl, setBlobUrl] = useState(() => getCachedMediaUrl(meta.objectKey));
+  const [loading, setLoading] = useState(() => !getCachedMediaUrl(meta.objectKey));
   const [error, setError] = useState(false);
 
   useEffect(() => {
+    const cached = getCachedMediaUrl(meta.objectKey);
+    if (cached) {
+      setBlobUrl(cached);
+      setLoading(false);
+      return;
+    }
+
     let active = true;
-    let createdUrl = null;
     (async () => {
       try {
         const signed = await mediaApi.presignDownload(meta.objectKey);
         const encBuf = await mediaApi.downloadEncryptedBlob(signed);
-        createdUrl = await decryptMediaBlob(encBuf, meta.mediaKey, meta.iv, meta.mimeType);
+        const createdUrl = await decryptMediaBlob(encBuf, meta.mediaKey, meta.iv, meta.mimeType);
+        setCachedMediaUrl(meta.objectKey, createdUrl);
         if (active) setBlobUrl(createdUrl);
       } catch {
         if (active) setError(true);
@@ -49,7 +56,6 @@ function EncryptedMediaView({ meta, messageType, messageId, isMine, onOpenLightb
 
     return () => {
       active = false;
-      if (createdUrl) URL.revokeObjectURL(createdUrl);
     };
   }, [meta.objectKey, meta.mediaKey, meta.iv, meta.mimeType]);
 
@@ -138,14 +144,15 @@ export default function MessageBubble({
   onOpenLightbox,
   onReact,
 }) {
-  const [showPicker, setShowPicker] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [customEmoji, setCustomEmoji] = useState('');
-  const pickerRef = useRef(null);
+  const holdTimerRef = useRef(null);
 
   const isDeleted = Boolean(message.isDeleted);
   const isPending = Boolean(message._optimistic);
   const localPreviewUrl = message._localPreviewUrl || null;
   const isMedia = ['IMAGE', 'VIDEO', 'VOICE', 'FILE'].includes(message.messageType);
+  const canOpenMenu = !isDeleted && !isPending;
 
   let mediaMeta = null;
   if (!isDeleted && isMedia && typeof decryptedContent === 'string') {
@@ -170,7 +177,7 @@ export default function MessageBubble({
   }
 
   const pickEmoji = (emoji) => {
-    setShowPicker(false);
+    setMenuOpen(false);
     setCustomEmoji('');
     onReact?.(message.id, emoji);
   };
@@ -181,153 +188,125 @@ export default function MessageBubble({
       setCustomEmoji('');
       return;
     }
-    // Extract last entered emoji / grapheme cleanly
-    const segmenter = typeof Intl !== 'undefined' && Intl.Segmenter
-      ? Array.from(new Intl.Segmenter().segment(trimmed), (s) => s.segment)
-      : [...trimmed];
+    const segmenter =
+      typeof Intl !== 'undefined' && Intl.Segmenter
+        ? Array.from(new Intl.Segmenter().segment(trimmed), (s) => s.segment)
+        : [...trimmed];
     const picked = segmenter[segmenter.length - 1];
     if (picked) pickEmoji(picked);
   };
 
-  const actionButtons = !isDeleted && !isPending && (
-    <div className="relative flex shrink-0 items-center gap-0.5 opacity-80 transition sm:opacity-0 sm:group-hover:opacity-100">
-      <button
-        type="button"
-        onClick={() => setShowPicker((v) => !v)}
-        title="React with any emoji"
-        className="rounded-full p-1.5 text-pink-400 hover:bg-pink-100 hover:text-pink-600"
-      >
-        <SmilePlus className="h-3.5 w-3.5" />
-      </button>
+  // Click-and-hold (450ms long press) for mobile & desktop
+  const startHold = () => {
+    if (!canOpenMenu) return;
+    clearTimeout(holdTimerRef.current);
+    holdTimerRef.current = setTimeout(() => {
+      if (typeof navigator !== 'undefined' && navigator.vibrate) {
+        navigator.vibrate(25);
+      }
+      setMenuOpen(true);
+    }, 450);
+  };
 
-      {isMine && onDeleteRequest && (
-        <button
-          type="button"
-          onClick={() => onDeleteRequest(message)}
-          title="Delete message"
-          className="rounded-full p-1.5 text-pink-300 hover:bg-pink-100 hover:text-rose-600"
-        >
-          <Trash2 className="h-3.5 w-3.5" />
-        </button>
-      )}
+  const cancelHold = () => {
+    clearTimeout(holdTimerRef.current);
+  };
 
-      {/* Reaction Picker Pill (6 quick emojis + ANY keyboard emoji input!) */}
-      {showPicker && (
-        <div
-          ref={pickerRef}
-          className={cn(
-            'absolute -top-12 z-40 flex items-center gap-1 rounded-full border border-pink-200 bg-white px-2.5 py-1.5 shadow-xl',
-            isMine ? 'right-0' : 'left-0'
-          )}
-        >
-          {QUICK_EMOJIS.map((em) => (
-            <button
-              key={em}
-              type="button"
-              onClick={() => pickEmoji(em)}
-              className="flex h-7 w-7 items-center justify-center rounded-full text-base transition hover:scale-125 hover:bg-pink-50"
-            >
-              {em}
-            </button>
-          ))}
-          <input
-            type="text"
-            value={customEmoji}
-            onChange={(e) => handleCustomInput(e.target.value)}
-            placeholder="+"
-            title="Type any emoji from your keyboard"
-            className="h-7 w-8 rounded-full border border-pink-200 bg-pink-50 text-center text-sm outline-none focus:border-pink-500"
-          />
-        </div>
-      )}
-    </div>
-  );
+  const handleContextMenu = (e) => {
+    if (!canOpenMenu) return;
+    e.preventDefault();
+    setMenuOpen(true);
+  };
+
+  useEffect(() => () => clearTimeout(holdTimerRef.current), []);
 
   return (
-    <div className={cn('group flex w-full flex-col', isMine ? 'items-end' : 'items-start')}>
-      <div className={cn('flex w-full items-center gap-1.5', isMine ? 'justify-end' : 'justify-start')}>
-        {isMine && actionButtons}
+    <div className={cn('relative flex w-full flex-col', isMine ? 'items-end' : 'items-start')}>
+      {/* Clean bubble — NO permanent trash/smile buttons cluttering the screen! */}
+      <div
+        onPointerDown={startHold}
+        onPointerUp={cancelHold}
+        onPointerCancel={cancelHold}
+        onPointerLeave={cancelHold}
+        onContextMenu={handleContextMenu}
+        onDoubleClick={() => canOpenMenu && pickEmoji('❤️')}
+        className={cn(
+          'max-w-[82%] rounded-2xl px-3.5 py-2 shadow-sm transition-transform select-none sm:max-w-[68%]',
+          canOpenMenu && 'active:scale-[0.98]',
+          isDeleted
+            ? 'border border-pink-200/70 bg-white/60 text-[#9b7a8c]'
+            : isMine
+            ? 'rounded-br-sm bg-gradient-to-br from-pink-500 to-rose-500 text-white shadow-pink-200'
+            : 'rounded-bl-sm border border-pink-100 bg-white text-[#2a1824]'
+        )}
+      >
+        {isDeleted ? (
+          <p className="inline-flex items-center gap-1.5 text-xs italic">
+            <Ban className="h-3.5 w-3.5" />
+            This message was deleted
+          </p>
+        ) : isPending && localPreviewUrl ? (
+          <div className="relative mb-1 overflow-hidden rounded-xl">
+            {message.messageType === 'VIDEO' ? (
+              <video src={localPreviewUrl} className="max-h-72 w-full rounded-xl object-cover opacity-80" />
+            ) : message.messageType === 'VOICE' ? (
+              <div className="flex w-56 items-center gap-2 py-1 text-xs opacity-90">
+                <Music className="h-4 w-4 shrink-0" />
+                <span className="truncate">{mediaMeta?.fileName || 'Sending voice note...'}</span>
+              </div>
+            ) : message.messageType === 'FILE' ? (
+              <div className="flex w-56 items-center gap-2.5 rounded-xl bg-white/15 px-3 py-2 text-xs">
+                <FileText className="h-4 w-4 shrink-0" />
+                <span className="truncate">{mediaMeta?.fileName || 'Sending file...'}</span>
+              </div>
+            ) : (
+              <img src={localPreviewUrl} alt="Sending..." className="max-h-72 w-full rounded-xl object-cover opacity-80" />
+            )}
+            <div className="absolute inset-0 flex items-center justify-center bg-black/20">
+              <Loader2 className="h-6 w-6 animate-spin text-white" />
+            </div>
+          </div>
+        ) : isMedia && mediaMeta?.objectKey ? (
+          <div className="mb-1 overflow-hidden rounded-xl">
+            <EncryptedMediaView
+              meta={mediaMeta}
+              messageType={message.messageType}
+              messageId={message.id}
+              isMine={isMine}
+              onOpenLightbox={onOpenLightbox}
+            />
+            {mediaMeta.caption && <p className="mt-1.5 text-sm leading-relaxed">{mediaMeta.caption}</p>}
+          </div>
+        ) : (
+          <p className="break-words whitespace-pre-wrap text-sm leading-relaxed">
+            {decryptedContent ?? (
+              <span className="inline-flex items-center gap-1 text-xs italic opacity-75">
+                <Lock className="h-3 w-3" /> Locked message
+              </span>
+            )}
+          </p>
+        )}
 
         <div
           className={cn(
-            'max-w-[82%] rounded-2xl px-3.5 py-2 shadow-sm sm:max-w-[68%]',
-            isDeleted
-              ? 'border border-pink-200/70 bg-white/60 text-[#9b7a8c]'
-              : isMine
-              ? 'rounded-br-sm bg-gradient-to-br from-pink-500 to-rose-500 text-white shadow-pink-200'
-              : 'rounded-bl-sm border border-pink-100 bg-white text-[#2a1824]'
+            'mt-1 flex items-center justify-end gap-1 text-[10px]',
+            isDeleted ? 'text-[#a58697]' : isMine ? 'text-pink-100' : 'text-[#9b7a8c]'
           )}
         >
-          {isDeleted ? (
-            <p className="inline-flex items-center gap-1.5 text-xs italic">
-              <Ban className="h-3.5 w-3.5" />
-              This message was deleted
-            </p>
-          ) : isPending && localPreviewUrl ? (
-            <div className="relative mb-1 overflow-hidden rounded-xl">
-              {message.messageType === 'VIDEO' ? (
-                <video src={localPreviewUrl} className="max-h-72 w-full rounded-xl object-cover opacity-80" />
-              ) : message.messageType === 'VOICE' ? (
-                <div className="flex w-56 items-center gap-2 py-1 text-xs opacity-90">
-                  <Music className="h-4 w-4 shrink-0" />
-                  <span className="truncate">{mediaMeta?.fileName || 'Sending voice note...'}</span>
-                </div>
-              ) : message.messageType === 'FILE' ? (
-                <div className="flex w-56 items-center gap-2.5 rounded-xl bg-white/15 px-3 py-2 text-xs">
-                  <FileText className="h-4 w-4 shrink-0" />
-                  <span className="truncate">{mediaMeta?.fileName || 'Sending file...'}</span>
-                </div>
-              ) : (
-                <img src={localPreviewUrl} alt="Sending..." className="max-h-72 w-full rounded-xl object-cover opacity-80" />
-              )}
-              <div className="absolute inset-0 flex items-center justify-center bg-black/20">
-                <Loader2 className="h-6 w-6 animate-spin text-white" />
-              </div>
-            </div>
-          ) : isMedia && mediaMeta?.objectKey ? (
-            <div className="mb-1 overflow-hidden rounded-xl">
-              <EncryptedMediaView
-                meta={mediaMeta}
-                messageType={message.messageType}
-                messageId={message.id}
-                isMine={isMine}
-                onOpenLightbox={onOpenLightbox}
-              />
-              {mediaMeta.caption && <p className="mt-1.5 text-sm leading-relaxed">{mediaMeta.caption}</p>}
-            </div>
-          ) : (
-            <p className="break-words whitespace-pre-wrap text-sm leading-relaxed">
-              {decryptedContent ?? (
-                <span className="inline-flex items-center gap-1 text-xs italic opacity-75">
-                  <Lock className="h-3 w-3" /> Locked message
-                </span>
-              )}
-            </p>
+          <span>{formatTime(message.createdAt)}</span>
+          {isMine && !isDeleted && (
+            isPending ? (
+              <Clock className="h-3 w-3 opacity-80" />
+            ) : message.status === 'READ' ? (
+              <CheckCheck className="h-3.5 w-3.5 text-white" />
+            ) : (
+              <Check className="h-3.5 w-3.5 opacity-85" />
+            )
           )}
-
-          <div
-            className={cn(
-              'mt-1 flex items-center justify-end gap-1 text-[10px]',
-              isDeleted ? 'text-[#a58697]' : isMine ? 'text-pink-100' : 'text-[#9b7a8c]'
-            )}
-          >
-            <span>{formatTime(message.createdAt)}</span>
-            {isMine && !isDeleted && (
-              isPending ? (
-                <Clock className="h-3 w-3 opacity-80" />
-              ) : message.status === 'READ' ? (
-                <CheckCheck className="h-3.5 w-3.5 text-white" />
-              ) : (
-                <Check className="h-3.5 w-3.5 opacity-85" />
-              )
-            )}
-          </div>
         </div>
-
-        {!isMine && actionButtons}
       </div>
 
-      {/* Grouped Reaction Pills */}
+      {/* Grouped Reaction Pills (tap to toggle instantly) */}
       {groupedReactions.length > 0 && (
         <div className={cn('mt-1 flex flex-wrap gap-1', isMine ? 'justify-end pr-1' : 'justify-start pl-1')}>
           {groupedReactions.map((r) => (
@@ -347,6 +326,58 @@ export default function MessageBubble({
             </button>
           ))}
         </div>
+      )}
+
+      {/* Long-Press / Right-Click Action Menu (Reactions + Delete) */}
+      {menuOpen && (
+        <>
+          <div
+            className="fixed inset-0 z-50 bg-pink-950/15 backdrop-blur-[1px]"
+            onClick={() => setMenuOpen(false)}
+          />
+          <div
+            className={cn(
+              'fixed top-1/2 left-1/2 z-[60] w-[290px] -translate-x-1/2 -translate-y-1/2 space-y-2.5 rounded-3xl border border-pink-200 bg-white p-3.5 shadow-2xl'
+            )}
+          >
+            {/* Quick Emoji Row + Any Keyboard Emoji Input */}
+            <div className="flex items-center justify-between gap-1">
+              {QUICK_EMOJIS.map((em) => (
+                <button
+                  key={em}
+                  type="button"
+                  onClick={() => pickEmoji(em)}
+                  className="flex h-9 w-9 items-center justify-center rounded-full text-xl transition hover:scale-125 hover:bg-pink-50"
+                >
+                  {em}
+                </button>
+              ))}
+              <input
+                type="text"
+                value={customEmoji}
+                onChange={(e) => handleCustomInput(e.target.value)}
+                placeholder="+"
+                title="Pick any emoji from your keyboard"
+                className="h-9 w-9 rounded-full border border-pink-200 bg-pink-50 text-center text-sm font-bold text-pink-600 outline-none focus:border-pink-500"
+              />
+            </div>
+
+            {/* Delete option (only on own messages) */}
+            {isMine && onDeleteRequest && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onDeleteRequest(message);
+                }}
+                className="flex w-full items-center justify-center gap-2 rounded-2xl bg-rose-50 py-2.5 text-xs font-bold text-rose-600 transition hover:bg-rose-100"
+              >
+                <Trash2 className="h-4 w-4" />
+                Delete Message
+              </button>
+            )}
+          </div>
+        </>
       )}
     </div>
   );
