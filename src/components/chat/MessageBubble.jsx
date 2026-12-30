@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import {
   Check,
   CheckCheck,
@@ -11,10 +11,13 @@ import {
   Music,
   Trash2,
   Ban,
+  SmilePlus,
 } from 'lucide-react';
 import { mediaApi } from '../../api/endpoints.js';
 import { decryptMediaBlob } from '../../crypto/mediaCipher.js';
 import { cn, formatTime } from '../../utils/cn.js';
+
+const QUICK_EMOJIS = ['❤️', '😂', '😍', '🔥', '😢', '👍'];
 
 function formatBytes(bytes) {
   if (!bytes) return '';
@@ -23,7 +26,7 @@ function formatBytes(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function EncryptedMediaView({ meta, messageType, isMine, onOpenLightbox }) {
+function EncryptedMediaView({ meta, messageType, messageId, isMine, onOpenLightbox }) {
   const [blobUrl, setBlobUrl] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
@@ -114,7 +117,7 @@ function EncryptedMediaView({ meta, messageType, isMine, onOpenLightbox }) {
   return (
     <button
       type="button"
-      onClick={() => onOpenLightbox?.({ url: blobUrl, fileName: meta.fileName || 'photo.jpg' })}
+      onClick={() => onOpenLightbox?.(messageId)}
       className="block w-full overflow-hidden rounded-xl focus:outline-none"
     >
       <img
@@ -129,10 +132,16 @@ function EncryptedMediaView({ meta, messageType, isMine, onOpenLightbox }) {
 export default function MessageBubble({
   message,
   isMine,
+  currentUserId,
   decryptedContent,
   onDeleteRequest,
   onOpenLightbox,
+  onReact,
 }) {
+  const [showPicker, setShowPicker] = useState(false);
+  const [customEmoji, setCustomEmoji] = useState('');
+  const pickerRef = useRef(null);
+
   const isDeleted = Boolean(message.isDeleted);
   const isPending = Boolean(message._optimistic);
   const localPreviewUrl = message._localPreviewUrl || null;
@@ -147,93 +156,198 @@ export default function MessageBubble({
     }
   }
 
-  return (
-    <div className={cn('group flex w-full items-center gap-1.5', isMine ? 'justify-end' : 'justify-start')}>
-      {isMine && !isDeleted && !isPending && onDeleteRequest && (
+  // Group reactions by emoji (supports ANY Unicode emoji from user keyboard!)
+  const groupedReactions = [];
+  if (Array.isArray(message.reactions) && message.reactions.length > 0) {
+    const map = new Map();
+    for (const r of message.reactions) {
+      if (!map.has(r.emoji)) map.set(r.emoji, { emoji: r.emoji, count: 0, mine: false });
+      const entry = map.get(r.emoji);
+      entry.count += 1;
+      if (r.userId === currentUserId) entry.mine = true;
+    }
+    groupedReactions.push(...map.values());
+  }
+
+  const pickEmoji = (emoji) => {
+    setShowPicker(false);
+    setCustomEmoji('');
+    onReact?.(message.id, emoji);
+  };
+
+  const handleCustomInput = (val) => {
+    const trimmed = val.trim();
+    if (!trimmed) {
+      setCustomEmoji('');
+      return;
+    }
+    // Extract last entered emoji / grapheme cleanly
+    const segmenter = typeof Intl !== 'undefined' && Intl.Segmenter
+      ? Array.from(new Intl.Segmenter().segment(trimmed), (s) => s.segment)
+      : [...trimmed];
+    const picked = segmenter[segmenter.length - 1];
+    if (picked) pickEmoji(picked);
+  };
+
+  const actionButtons = !isDeleted && !isPending && (
+    <div className="relative flex shrink-0 items-center gap-0.5 opacity-80 transition sm:opacity-0 sm:group-hover:opacity-100">
+      <button
+        type="button"
+        onClick={() => setShowPicker((v) => !v)}
+        title="React with any emoji"
+        className="rounded-full p-1.5 text-pink-400 hover:bg-pink-100 hover:text-pink-600"
+      >
+        <SmilePlus className="h-3.5 w-3.5" />
+      </button>
+
+      {isMine && onDeleteRequest && (
         <button
           type="button"
           onClick={() => onDeleteRequest(message)}
           title="Delete message"
-          className="rounded-full p-1.5 text-pink-300 opacity-0 transition group-hover:opacity-100 hover:bg-pink-100 hover:text-rose-600 focus:opacity-100"
+          className="rounded-full p-1.5 text-pink-300 hover:bg-pink-100 hover:text-rose-600"
         >
           <Trash2 className="h-3.5 w-3.5" />
         </button>
       )}
 
-      <div
-        className={cn(
-          'max-w-[82%] rounded-2xl px-3.5 py-2 shadow-sm sm:max-w-[68%]',
-          isDeleted
-            ? 'border border-pink-200/70 bg-white/60 text-[#9b7a8c]'
-            : isMine
-            ? 'rounded-br-sm bg-gradient-to-br from-pink-500 to-rose-500 text-white shadow-pink-200'
-            : 'rounded-bl-sm border border-pink-100 bg-white text-[#2a1824]'
-        )}
-      >
-        {isDeleted ? (
-          <p className="inline-flex items-center gap-1.5 text-xs italic">
-            <Ban className="h-3.5 w-3.5" />
-            This message was deleted
-          </p>
-        ) : isPending && localPreviewUrl ? (
-          <div className="relative mb-1 overflow-hidden rounded-xl">
-            {message.messageType === 'VIDEO' ? (
-              <video src={localPreviewUrl} className="max-h-72 w-full rounded-xl object-cover opacity-80" />
-            ) : message.messageType === 'VOICE' ? (
-              <div className="flex w-56 items-center gap-2 py-1 text-xs opacity-90">
-                <Music className="h-4 w-4 shrink-0" />
-                <span className="truncate">{mediaMeta?.fileName || 'Sending voice note...'}</span>
-              </div>
-            ) : message.messageType === 'FILE' ? (
-              <div className="flex w-56 items-center gap-2.5 rounded-xl bg-white/15 px-3 py-2 text-xs">
-                <FileText className="h-4 w-4 shrink-0" />
-                <span className="truncate">{mediaMeta?.fileName || 'Sending file...'}</span>
-              </div>
-            ) : (
-              <img src={localPreviewUrl} alt="Sending..." className="max-h-72 w-full rounded-xl object-cover opacity-80" />
-            )}
-            <div className="absolute inset-0 flex items-center justify-center bg-black/20">
-              <Loader2 className="h-6 w-6 animate-spin text-white" />
-            </div>
-          </div>
-        ) : isMedia && mediaMeta?.objectKey ? (
-          <div className="mb-1 overflow-hidden rounded-xl">
-            <EncryptedMediaView
-              meta={mediaMeta}
-              messageType={message.messageType}
-              isMine={isMine}
-              onOpenLightbox={onOpenLightbox}
-            />
-            {mediaMeta.caption && <p className="mt-1.5 text-sm leading-relaxed">{mediaMeta.caption}</p>}
-          </div>
-        ) : (
-          <p className="break-words whitespace-pre-wrap text-sm leading-relaxed">
-            {decryptedContent ?? (
-              <span className="inline-flex items-center gap-1 text-xs italic opacity-75">
-                <Lock className="h-3 w-3" /> Locked message
-              </span>
-            )}
-          </p>
-        )}
+      {/* Reaction Picker Pill (6 quick emojis + ANY keyboard emoji input!) */}
+      {showPicker && (
+        <div
+          ref={pickerRef}
+          className={cn(
+            'absolute -top-12 z-40 flex items-center gap-1 rounded-full border border-pink-200 bg-white px-2.5 py-1.5 shadow-xl',
+            isMine ? 'right-0' : 'left-0'
+          )}
+        >
+          {QUICK_EMOJIS.map((em) => (
+            <button
+              key={em}
+              type="button"
+              onClick={() => pickEmoji(em)}
+              className="flex h-7 w-7 items-center justify-center rounded-full text-base transition hover:scale-125 hover:bg-pink-50"
+            >
+              {em}
+            </button>
+          ))}
+          <input
+            type="text"
+            value={customEmoji}
+            onChange={(e) => handleCustomInput(e.target.value)}
+            placeholder="+"
+            title="Type any emoji from your keyboard"
+            className="h-7 w-8 rounded-full border border-pink-200 bg-pink-50 text-center text-sm outline-none focus:border-pink-500"
+          />
+        </div>
+      )}
+    </div>
+  );
+
+  return (
+    <div className={cn('group flex w-full flex-col', isMine ? 'items-end' : 'items-start')}>
+      <div className={cn('flex w-full items-center gap-1.5', isMine ? 'justify-end' : 'justify-start')}>
+        {isMine && actionButtons}
 
         <div
           className={cn(
-            'mt-1 flex items-center justify-end gap-1 text-[10px]',
-            isDeleted ? 'text-[#a58697]' : isMine ? 'text-pink-100' : 'text-[#9b7a8c]'
+            'max-w-[82%] rounded-2xl px-3.5 py-2 shadow-sm sm:max-w-[68%]',
+            isDeleted
+              ? 'border border-pink-200/70 bg-white/60 text-[#9b7a8c]'
+              : isMine
+              ? 'rounded-br-sm bg-gradient-to-br from-pink-500 to-rose-500 text-white shadow-pink-200'
+              : 'rounded-bl-sm border border-pink-100 bg-white text-[#2a1824]'
           )}
         >
-          <span>{formatTime(message.createdAt)}</span>
-          {isMine && !isDeleted && (
-            isPending ? (
-              <Clock className="h-3 w-3 opacity-80" />
-            ) : message.status === 'READ' ? (
-              <CheckCheck className="h-3.5 w-3.5 text-white" />
-            ) : (
-              <Check className="h-3.5 w-3.5 opacity-85" />
-            )
+          {isDeleted ? (
+            <p className="inline-flex items-center gap-1.5 text-xs italic">
+              <Ban className="h-3.5 w-3.5" />
+              This message was deleted
+            </p>
+          ) : isPending && localPreviewUrl ? (
+            <div className="relative mb-1 overflow-hidden rounded-xl">
+              {message.messageType === 'VIDEO' ? (
+                <video src={localPreviewUrl} className="max-h-72 w-full rounded-xl object-cover opacity-80" />
+              ) : message.messageType === 'VOICE' ? (
+                <div className="flex w-56 items-center gap-2 py-1 text-xs opacity-90">
+                  <Music className="h-4 w-4 shrink-0" />
+                  <span className="truncate">{mediaMeta?.fileName || 'Sending voice note...'}</span>
+                </div>
+              ) : message.messageType === 'FILE' ? (
+                <div className="flex w-56 items-center gap-2.5 rounded-xl bg-white/15 px-3 py-2 text-xs">
+                  <FileText className="h-4 w-4 shrink-0" />
+                  <span className="truncate">{mediaMeta?.fileName || 'Sending file...'}</span>
+                </div>
+              ) : (
+                <img src={localPreviewUrl} alt="Sending..." className="max-h-72 w-full rounded-xl object-cover opacity-80" />
+              )}
+              <div className="absolute inset-0 flex items-center justify-center bg-black/20">
+                <Loader2 className="h-6 w-6 animate-spin text-white" />
+              </div>
+            </div>
+          ) : isMedia && mediaMeta?.objectKey ? (
+            <div className="mb-1 overflow-hidden rounded-xl">
+              <EncryptedMediaView
+                meta={mediaMeta}
+                messageType={message.messageType}
+                messageId={message.id}
+                isMine={isMine}
+                onOpenLightbox={onOpenLightbox}
+              />
+              {mediaMeta.caption && <p className="mt-1.5 text-sm leading-relaxed">{mediaMeta.caption}</p>}
+            </div>
+          ) : (
+            <p className="break-words whitespace-pre-wrap text-sm leading-relaxed">
+              {decryptedContent ?? (
+                <span className="inline-flex items-center gap-1 text-xs italic opacity-75">
+                  <Lock className="h-3 w-3" /> Locked message
+                </span>
+              )}
+            </p>
           )}
+
+          <div
+            className={cn(
+              'mt-1 flex items-center justify-end gap-1 text-[10px]',
+              isDeleted ? 'text-[#a58697]' : isMine ? 'text-pink-100' : 'text-[#9b7a8c]'
+            )}
+          >
+            <span>{formatTime(message.createdAt)}</span>
+            {isMine && !isDeleted && (
+              isPending ? (
+                <Clock className="h-3 w-3 opacity-80" />
+              ) : message.status === 'READ' ? (
+                <CheckCheck className="h-3.5 w-3.5 text-white" />
+              ) : (
+                <Check className="h-3.5 w-3.5 opacity-85" />
+              )
+            )}
+          </div>
         </div>
+
+        {!isMine && actionButtons}
       </div>
+
+      {/* Grouped Reaction Pills */}
+      {groupedReactions.length > 0 && (
+        <div className={cn('mt-1 flex flex-wrap gap-1', isMine ? 'justify-end pr-1' : 'justify-start pl-1')}>
+          {groupedReactions.map((r) => (
+            <button
+              key={r.emoji}
+              type="button"
+              onClick={() => onReact?.(message.id, r.emoji)}
+              className={cn(
+                'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs shadow-xs transition hover:scale-105',
+                r.mine
+                  ? 'border border-pink-300 bg-pink-100 text-pink-800'
+                  : 'border border-pink-100 bg-white text-[#2a1824]'
+              )}
+            >
+              <span>{r.emoji}</span>
+              {r.count > 1 && <span className="text-[10px] font-bold">{r.count}</span>}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

@@ -30,6 +30,26 @@ body,
   background-color: #fff5f8;
   color: #2a1824;
   font-family: "Inter", system-ui, -apple-system, sans-serif;
+  -webkit-text-size-adjust: 100%;
+  overflow-x: hidden;
+}
+
+/* Prevent iOS Safari auto-zoom when focusing inputs/selects/textareas (<16px triggers zoom!) */
+@media (max-width: 768px) {
+  input,
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+}
+
+/* Prevent iOS double-tap zoom delay */
+button,
+a,
+input,
+select,
+textarea {
+  touch-action: manipulation;
 }
 
 /* Soft light-pink glass cards */

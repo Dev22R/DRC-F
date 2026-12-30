@@ -107,6 +107,21 @@ export const useChatStore = create((set, get) => ({
     });
   },
 
+  updateMessageReactionsLocal(conversationId, messageId, reactions) {
+    set((s) => {
+      const existing = s.messagesByConv[conversationId];
+      if (!existing) return s;
+      return {
+        messagesByConv: {
+          ...s.messagesByConv,
+          [conversationId]: existing.map((m) =>
+            m.id === messageId ? { ...m, reactions } : m
+          ),
+        },
+      };
+    });
+  },
+
   replaceTempMessage(conversationId, tempId, realMsg) {
     set((s) => {
       const existing = s.messagesByConv[conversationId] || [];

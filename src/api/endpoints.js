@@ -56,6 +56,10 @@ export const conversationsApi = {
     api.patch(`/conversations/${id}/theme`, { themeKey }).then((r) => r.data.data),
   deleteMessage: (conversationId, messageId) =>
     api.delete(`/conversations/${conversationId}/messages/${messageId}`).then((r) => r.data.data),
+  reactMessage: (conversationId, messageId, emoji) =>
+    api
+      .post(`/conversations/${conversationId}/messages/${messageId}/react`, { emoji })
+      .then((r) => r.data.data),
 };
 
 export const mediaApi = {

@@ -31,6 +31,7 @@ import MessageBubble from '../components/chat/MessageBubble.jsx';
 import NewChatModal from '../components/chat/NewChatModal.jsx';
 import SafetyNumberModal from '../components/chat/SafetyNumberModal.jsx';
 import SnapCameraModal from '../components/snaps/SnapCameraModal.jsx';
+import ChatLightbox from '../components/chat/ChatLightbox.jsx';
 import UploadProgressBar from '../components/ui/UploadProgressBar.jsx';
 import ConfirmModal from '../components/ui/ConfirmModal.jsx';
 import { ChatListSkeleton } from '../components/ui/Skeletons.jsx';
@@ -53,6 +54,7 @@ export default function ChatsPage() {
     removeMessageLocal,
     updateMessageStatusLocal,
     markMessageDeletedLocal,
+    updateMessageReactionsLocal,
     updateConversationThemeLocal,
     isStale,
     setActiveConversation,
@@ -83,7 +85,7 @@ export default function ChatsPage() {
   const [cameraOpen, setCameraOpen] = useState(false);
   const [peerPubKey, setPeerPubKey] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
-  const [lightbox, setLightbox] = useState(null); // { url, fileName }
+  const [lightboxMsgId, setLightboxMsgId] = useState(null);
 
   // Live voice note recorder
   const [isRecording, setIsRecording] = useState(false);
@@ -269,6 +271,10 @@ export default function ChatsPage() {
       markMessageDeletedLocal(conversationId || activeConversationId, messageId);
     };
 
+    const handleReaction = ({ messageId, conversationId, reactions }) => {
+      updateMessageReactionsLocal(conversationId || activeConversationId, messageId, reactions);
+    };
+
     const handleTheme = ({ conversationId, themeKey, changedBy }) => {
       updateConversationThemeLocal(conversationId, themeKey);
       if (conversationId === activeConversationId && changedBy !== user?.id) {
@@ -279,14 +285,16 @@ export default function ChatsPage() {
     socket.on('message:new', handleNew);
     socket.on('message:status', handleStatus);
     socket.on('message:deleted', handleDeleted);
+    socket.on('message:reaction', handleReaction);
     socket.on('conversation:theme', handleTheme);
     return () => {
       socket.off('message:new', handleNew);
       socket.off('message:status', handleStatus);
       socket.off('message:deleted', handleDeleted);
+      socket.off('message:reaction', handleReaction);
       socket.off('conversation:theme', handleTheme);
     };
-  }, [activeConversationId, appendMessage, updateMessageStatusLocal, markMessageDeletedLocal, updateConversationThemeLocal, decryptOne, loadConversations, user?.id]);
+  }, [activeConversationId, appendMessage, updateMessageStatusLocal, markMessageDeletedLocal, updateMessageReactionsLocal, updateConversationThemeLocal, decryptOne, loadConversations, user?.id]);
 
   useEffect(() => {
     if (!activeConversationId) return;
@@ -405,6 +413,35 @@ export default function ChatsPage() {
     }
   };
 
+  const handleReact = async (messageId, emoji) => {
+    if (!activeConversationId) return;
+    try {
+      const res = await conversationsApi.reactMessage(activeConversationId, messageId, emoji);
+      updateMessageReactionsLocal(activeConversationId, messageId, res.reactions);
+    } catch {
+      toast.error('Could not add reaction');
+    }
+  };
+
+  // Build ordered slide gallery of all decrypted chat images
+  const galleryItems = [];
+  for (const m of messages) {
+    if (m.isDeleted || m.messageType !== 'IMAGE' || m._optimistic) continue;
+    const raw = decryptedCache[m.id];
+    if (!raw) continue;
+    try {
+      const meta = JSON.parse(raw);
+      if (meta?.objectKey) {
+        galleryItems.push({ messageId: m.id, ...meta });
+      }
+    } catch {
+      // skip invalid json
+    }
+  }
+  const activeLightboxIndex = lightboxMsgId
+    ? galleryItems.findIndex((g) => g.messageId === lightboxMsgId)
+    : -1;
+
   const handleConfirmDelete = async () => {
     if (!deleteTarget || !activeConversationId) return;
     const msgId = deleteTarget.id;
@@ -473,7 +510,7 @@ export default function ChatsPage() {
     }, 1500);
   };
 
-  const sendChatFile = async (file) => {
+  const sendChatFile = async (file, batchInfo = '') => {
     if (!file || !activeConversationId) return;
 
     let msgType = 'FILE';
@@ -482,7 +519,7 @@ export default function ChatsPage() {
     else if (file.type.startsWith('audio/')) msgType = 'VOICE';
 
     // Show optimistic media preview bubble IMMEDIATELY (0ms lag!)
-    const tempId = `temp-media-${Date.now()}`;
+    const tempId = `temp-media-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const previewUrl = URL.createObjectURL(file);
     const tempMeta = JSON.stringify({
       fileName: file.name || undefined,
@@ -501,21 +538,22 @@ export default function ChatsPage() {
       _localPreviewUrl: previewUrl,
     });
 
+    const prefix = batchInfo ? `${batchInfo} · ` : '';
     setUploading(true);
     setUploadProgress(5);
-    setUploadLabel('Preparing file...');
+    setUploadLabel(`${prefix}Preparing file...`);
     try {
       const prepared = file.type.startsWith('image/') ? await compressImage(file) : file;
       setUploadProgress(15);
-      setUploadLabel('Locking privately...');
+      setUploadLabel(`${prefix}Locking privately...`);
       const { encryptedBlob, mediaKey, iv, mimeType } = await encryptMediaBlob(prepared);
       const signed = await mediaApi.presignUpload('media', encryptedBlob.size);
-      setUploadLabel('Uploading...');
+      setUploadLabel(`${prefix}Uploading...`);
       const objectKey = await mediaApi.uploadEncryptedBlob(signed, encryptedBlob, (pct) => {
         setUploadProgress(Math.max(18, Math.round(18 + pct * 0.78)));
       });
       setUploadProgress(98);
-      setUploadLabel('Sending...');
+      setUploadLabel(`${prefix}Sending...`);
 
       const metaJson = JSON.stringify({
         objectKey,
@@ -529,19 +567,31 @@ export default function ChatsPage() {
       setUploadProgress(100);
     } catch {
       removeMessageLocal(activeConversationId, tempId);
-      toast.error('Could not send file');
+      toast.error(`Could not send ${file.name || 'file'}`);
     } finally {
       URL.revokeObjectURL(previewUrl);
-      setUploading(false);
-      setUploadProgress(0);
-      setUploadLabel('');
     }
   };
 
   const handleFileSelect = async (e) => {
-    const file = e.target.files?.[0];
+    const selected = Array.from(e.target.files || []).slice(0, 10);
     e.target.value = '';
-    await sendChatFile(file);
+    if (selected.length === 0) return;
+
+    if (e.target.files?.length > 10) {
+      toast.info('Sending first 10 files at a time');
+    }
+
+    try {
+      for (let i = 0; i < selected.length; i++) {
+        const batchInfo = selected.length > 1 ? `${i + 1} of ${selected.length}` : '';
+        await sendChatFile(selected[i], batchInfo);
+      }
+    } finally {
+      setUploading(false);
+      setUploadProgress(0);
+      setUploadLabel('');
+    }
   };
 
   const filteredConvs = conversations.filter((c) => {
@@ -785,13 +835,11 @@ export default function ChatsPage() {
             )}
 
             <div
-              className={cn(
-                'min-h-0 flex-1 space-y-2.5 overflow-y-auto overscroll-contain px-3 py-4 transition-colors duration-300 sm:px-6',
-                activeTheme.bgClass
-              )}
+              className="min-h-0 flex-1 space-y-2.5 overflow-y-auto overscroll-contain px-3 py-4 transition-all duration-300 sm:px-6"
               style={{
-                backgroundImage: activeTheme.pattern,
-                backgroundSize: activeTheme.patternSize,
+                backgroundColor: activeTheme.bgColor,
+                backgroundImage: `${activeTheme.pattern}, ${activeTheme.bgGradient}`,
+                backgroundSize: `${activeTheme.patternSize}, 100% 100%`,
               }}
             >
               {loadingMsgs && (
@@ -815,9 +863,11 @@ export default function ChatsPage() {
                     <MessageBubble
                       message={msg}
                       isMine={msg.senderId === user?.id}
+                      currentUserId={user?.id}
                       decryptedContent={decryptedCache[msg.id]}
                       onDeleteRequest={setDeleteTarget}
-                      onOpenLightbox={setLightbox}
+                      onOpenLightbox={(msgId) => setLightboxMsgId(msgId)}
+                      onReact={handleReact}
                     />
                   </div>
                 );
@@ -870,6 +920,7 @@ export default function ChatsPage() {
               <input
                 ref={fileRef}
                 type="file"
+                multiple
                 accept="image/*,video/*,audio/*,application/pdf,.pdf"
                 className="hidden"
                 onChange={handleFileSelect}
@@ -960,7 +1011,15 @@ export default function ChatsPage() {
       <SnapCameraModal
         open={cameraOpen}
         onClose={() => setCameraOpen(false)}
-        onCapture={sendChatFile}
+        onCapture={async (file) => {
+          try {
+            await sendChatFile(file);
+          } finally {
+            setUploading(false);
+            setUploadProgress(0);
+            setUploadLabel('');
+          }
+        }}
         onPickGallery={() => fileRef.current?.click()}
       />
 
@@ -973,35 +1032,13 @@ export default function ChatsPage() {
         onCancel={() => setDeleteTarget(null)}
       />
 
-      {/* Fullscreen Image Lightbox */}
-      {lightbox && (
-        <div
-          onClick={() => setLightbox(null)}
-          className="fixed inset-0 z-[95] flex flex-col items-center justify-center bg-black/92 p-4 backdrop-blur-sm"
-        >
-          <div className="absolute top-4 right-4 flex items-center gap-2">
-            <a
-              href={lightbox.url}
-              download={lightbox.fileName}
-              onClick={(e) => e.stopPropagation()}
-              className="flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white backdrop-blur hover:bg-white/25"
-            >
-              <Download className="h-5 w-5" />
-            </a>
-            <button
-              onClick={() => setLightbox(null)}
-              className="flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white backdrop-blur hover:bg-white/25"
-            >
-              <X className="h-5 w-5" />
-            </button>
-          </div>
-          <img
-            src={lightbox.url}
-            alt="Full preview"
-            onClick={(e) => e.stopPropagation()}
-            className="max-h-[86dvh] max-w-full rounded-2xl object-contain"
-          />
-        </div>
+      {/* Swipeable Image Gallery Lightbox */}
+      {activeLightboxIndex >= 0 && (
+        <ChatLightbox
+          items={galleryItems}
+          initialIndex={activeLightboxIndex}
+          onClose={() => setLightboxMsgId(null)}
+        />
       )}
     </div>
   );
