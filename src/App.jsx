@@ -4,8 +4,10 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from 'sonner';
 import { Loader2, Heart } from 'lucide-react';
 import { useAuthStore } from './store/authStore.js';
+import AppLockGate from './components/ui/AppLockGate.jsx';
 import IosInstallBanner from './components/ui/IosInstallBanner.jsx';
 import OfflineBanner from './components/ui/OfflineBanner.jsx';
+import { applyAppTheme, getSavedAppTheme } from './utils/appThemes.js';
 
 import AppShell from './components/layout/AppShell.jsx';
 import ChatsPage from './pages/ChatsPage.jsx';
@@ -97,25 +99,31 @@ function AppRouter() {
 }
 
 export default function App() {
+  useEffect(() => {
+    applyAppTheme(getSavedAppTheme());
+  }, []);
+
   return (
     <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
-        <OfflineBanner />
-        <AppRouter />
-        <IosInstallBanner />
-        <Toaster
-          theme="light"
-          position="top-center"
-          richColors
-          toastOptions={{
-            style: {
-              background: '#ffffff',
-              border: '1px solid rgba(236,72,153,0.2)',
-              color: '#2a1824',
-            },
-          }}
-        />
-      </BrowserRouter>
+      <AppLockGate>
+        <BrowserRouter>
+          <OfflineBanner />
+          <AppRouter />
+          <IosInstallBanner />
+          <Toaster
+            theme="light"
+            position="top-center"
+            richColors
+            toastOptions={{
+              style: {
+                background: '#ffffff',
+                border: '1px solid rgba(236,72,153,0.2)',
+                color: '#2a1824',
+              },
+            }}
+          />
+        </BrowserRouter>
+      </AppLockGate>
     </QueryClientProvider>
   );
 }

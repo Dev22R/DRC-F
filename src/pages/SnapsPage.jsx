@@ -254,6 +254,15 @@ export default function SnapsPage() {
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
+                    {st.streakCount >= 365 ? (
+                      <span className="rounded-full bg-purple-100 px-2 py-0.5 text-[10px] font-bold text-purple-700">👑 1 Year</span>
+                    ) : st.streakCount >= 100 ? (
+                      <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-700">💯 100d</span>
+                    ) : st.streakCount >= 30 ? (
+                      <span className="rounded-full bg-pink-100 px-2 py-0.5 text-[10px] font-bold text-pink-700">💖 30d</span>
+                    ) : st.streakCount >= 7 ? (
+                      <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-700">⭐ 7d</span>
+                    ) : null}
                     {st.isAtRisk && <Clock className="h-4 w-4 text-amber-500" />}
                     <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-3 py-1 text-sm font-bold text-amber-600 ring-1 ring-amber-200">
                       <Flame className="h-4 w-4 fill-amber-500 text-amber-500" />

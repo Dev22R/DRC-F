@@ -11,6 +11,11 @@ import {
   Camera,
   Trash2,
   Bell,
+  Palette,
+  Lock,
+  Smartphone,
+  Smile,
+  Download,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuthStore } from '../store/authStore.js';
@@ -21,12 +26,22 @@ import { localDb } from '../db/localDb.js';
 import ConfirmModal from '../components/ui/ConfirmModal.jsx';
 import UploadProgressBar from '../components/ui/UploadProgressBar.jsx';
 import UserAvatar, { invalidateAvatarCache } from '../components/ui/UserAvatar.jsx';
+import { getAppPin, setAppPin } from '../components/ui/AppLockGate.jsx';
+import { APP_THEMES, applyAppTheme, getSavedAppTheme } from '../utils/appThemes.js';
 import {
   isPushSupported,
   isPushSubscribed,
   subscribeToPush,
   unsubscribeFromPush,
 } from '../utils/pushNotifications.js';
+
+const MOOD_PRESETS = [
+  { emoji: '😊', text: 'Happy' },
+  { emoji: '🥺', text: 'Missing you' },
+  { emoji: '❤️', text: 'In love' },
+  { emoji: '💻', text: 'Busy' },
+  { emoji: '😴', text: 'Sleepy' },
+];
 
 export default function SettingsPage() {
   const { user, keyBundle, setUser, logout } = useAuthStore();
@@ -50,9 +65,105 @@ export default function SettingsPage() {
   const [pushOn, setPushOn] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
 
+  // Mood Pill, Theme, App Lock, Sessions & Privacy state
+  const [moodEmoji, setMoodEmoji] = useState(user?.moodEmoji || '');
+  const [moodText, setMoodText] = useState(user?.moodText || '');
+  const [moodBusy, setMoodBusy] = useState(false);
+  const [appTheme, setAppTheme] = useState(() => getSavedAppTheme());
+  const [appPinInput, setAppPinInput] = useState('');
+  const [hasAppPin, setHasAppPin] = useState(() => Boolean(getAppPin()));
+  const [showSenderNotif, setShowSenderNotif] = useState(user?.notifShowSender ?? true);
+  const [sessions, setSessions] = useState([]);
+  const [loadingSessions, setLoadingSessions] = useState(false);
+
   useEffect(() => {
     isPushSubscribed().then(setPushOn);
+    setLoadingSessions(true);
+    authApi
+      .getSessions()
+      .then((list) => setSessions(list || []))
+      .catch(() => {})
+      .finally(() => setLoadingSessions(false));
   }, []);
+
+  const handleSaveMood = async (emoji, text) => {
+    setMoodBusy(true);
+    try {
+      const mood = await authApi.updateMood(emoji, text);
+      setMoodEmoji(mood.moodEmoji || '');
+      setMoodText(mood.moodText || '');
+      setUser({ ...user, ...mood });
+      toast.success(mood.moodEmoji ? `Mood updated: ${mood.moodEmoji} ${mood.moodText || ''}` : 'Mood cleared');
+    } catch {
+      toast.error('Could not update mood');
+    } finally {
+      setMoodBusy(false);
+    }
+  };
+
+  const handleThemeChange = (themeId) => {
+    const applied = applyAppTheme(themeId);
+    setAppTheme(applied);
+    toast.success('App theme updated ✨');
+  };
+
+  const handleSaveAppPin = (e) => {
+    e.preventDefault();
+    if (!/^\d{4}$/.test(appPinInput)) {
+      toast.error('Enter exactly 4 digits');
+      return;
+    }
+    setAppPin(appPinInput);
+    setHasAppPin(true);
+    setAppPinInput('');
+    toast.success('App Lock PIN enabled! 🔒');
+  };
+
+  const handleRemoveAppPin = () => {
+    setAppPin('');
+    setHasAppPin(false);
+    toast.success('App Lock removed');
+  };
+
+  const handleToggleNotifPrivacy = async () => {
+    const next = !showSenderNotif;
+    setShowSenderNotif(next);
+    try {
+      await authApi.updatePreferences({ notifShowSender: next });
+      setUser({ ...user, notifShowSender: next });
+      toast.success(next ? 'Sender name will show in alerts' : 'Alerts will stay private');
+    } catch {
+      setShowSenderNotif(!next);
+    }
+  };
+
+  const handleRevokeSession = async (sessionId) => {
+    try {
+      await authApi.revokeSession(sessionId);
+      setSessions((prev) => prev.filter((s) => s.id !== sessionId));
+      toast.success('Device logged out');
+    } catch {
+      toast.error('Could not remove device');
+    }
+  };
+
+  const handleExportLocalBackup = async () => {
+    try {
+      const msgs = await localDb.messages.toArray();
+      const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), count: msgs.length, messages: msgs }, null, 2)], {
+        type: 'application/json',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `love-space-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast.success(`Exported ${msgs.length} messages`);
+    } catch {
+      toast.error('Could not export backup');
+    }
+  };
 
   const handleTogglePush = async () => {
     setPushBusy(true);
@@ -458,6 +569,168 @@ export default function SettingsPage() {
               )}
             </div>
           </form>
+
+          {/* Shared Mood Pill */}
+          <div className="glass space-y-3 rounded-3xl p-5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Smile className="h-5 w-5 text-pink-500" />
+                <h3 className="text-sm font-bold text-[#2a1824]">Your Mood</h3>
+              </div>
+              {moodEmoji && (
+                <button
+                  type="button"
+                  onClick={() => handleSaveMood('', '')}
+                  className="text-[11px] font-semibold text-pink-600 hover:underline"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {MOOD_PRESETS.map((m) => (
+                <button
+                  key={m.text}
+                  type="button"
+                  disabled={moodBusy}
+                  onClick={() => handleSaveMood(m.emoji, m.text)}
+                  className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold transition ${
+                    moodText === m.text
+                      ? 'bg-pink-500 text-white shadow-sm'
+                      : 'border border-pink-200 bg-white text-[#5b3d4e] hover:bg-pink-50'
+                  }`}
+                >
+                  <span>{m.emoji}</span>
+                  <span>{m.text}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Global App Themes */}
+          <div className="glass space-y-3 rounded-3xl p-5">
+            <div className="flex items-center gap-2">
+              <Palette className="h-5 w-5 text-pink-500" />
+              <h3 className="text-sm font-bold text-[#2a1824]">App Theme</h3>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+              {APP_THEMES.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => handleThemeChange(t.id)}
+                  className={`flex flex-col items-center gap-1.5 rounded-2xl border p-2.5 transition ${
+                    appTheme === t.id
+                      ? 'border-pink-500 bg-pink-50 ring-2 ring-pink-200'
+                      : 'border-pink-100 bg-white hover:bg-pink-50/50'
+                  }`}
+                >
+                  <span
+                    style={{ background: t.swatch }}
+                    className="h-7 w-full rounded-xl shadow-inner"
+                  />
+                  <span className="text-[11px] font-semibold text-[#2a1824]">{t.name}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* App Lock (4-Digit PIN) & Notification Privacy */}
+          <div className="glass space-y-3 rounded-3xl p-5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Lock className="h-5 w-5 text-pink-500" />
+                <h3 className="text-sm font-bold text-[#2a1824]">App Lock (4-Digit PIN)</h3>
+              </div>
+              {hasAppPin && (
+                <button
+                  type="button"
+                  onClick={handleRemoveAppPin}
+                  className="text-[11px] font-semibold text-rose-600 hover:underline"
+                >
+                  Turn off
+                </button>
+              )}
+            </div>
+            <form onSubmit={handleSaveAppPin} className="flex gap-2">
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={4}
+                value={appPinInput}
+                onChange={(e) => setAppPinInput(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                placeholder={hasAppPin ? 'Change 4-digit PIN' : 'Set 4-digit PIN'}
+                className="flex-1 rounded-2xl border border-pink-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-pink-500"
+              />
+              <button
+                type="submit"
+                disabled={appPinInput.length !== 4}
+                className="rounded-2xl bg-gradient-to-r from-pink-500 to-rose-500 px-4 text-xs font-bold text-white disabled:opacity-50"
+              >
+                {hasAppPin ? 'Update' : 'Enable'}
+              </button>
+            </form>
+            <div className="flex items-center justify-between border-t border-pink-100 pt-3">
+              <div>
+                <p className="text-xs font-semibold text-[#2a1824]">Hide Sender Name in Alerts</p>
+                <p className="text-[11px] text-[#8e6e80]">Show &quot;New private message&quot; only</p>
+              </div>
+              <button
+                type="button"
+                onClick={handleToggleNotifPrivacy}
+                className={`rounded-full px-3 py-1 text-[11px] font-bold transition ${
+                  !showSenderNotif ? 'bg-pink-500 text-white' : 'bg-pink-100 text-pink-700'
+                }`}
+              >
+                {!showSenderNotif ? 'Hidden' : 'Visible'}
+              </button>
+            </div>
+          </div>
+
+          {/* Active Devices & Export Backup */}
+          <div className="glass space-y-3 rounded-3xl p-5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Smartphone className="h-5 w-5 text-pink-500" />
+                <h3 className="text-sm font-bold text-[#2a1824]">Active Devices</h3>
+              </div>
+              <button
+                type="button"
+                onClick={handleExportLocalBackup}
+                className="inline-flex items-center gap-1 rounded-xl bg-pink-50 px-2.5 py-1 text-[11px] font-semibold text-pink-700 hover:bg-pink-100"
+              >
+                <Download className="h-3.5 w-3.5" /> Export Chats
+              </button>
+            </div>
+            {loadingSessions ? (
+              <p className="text-xs text-[#8e6e80]">Checking devices...</p>
+            ) : sessions.length === 0 ? (
+              <p className="text-xs text-[#8e6e80]">Only this session is active.</p>
+            ) : (
+              <div className="space-y-2">
+                {sessions.slice(0, 5).map((s) => (
+                  <div
+                    key={s.id}
+                    className="flex items-center justify-between gap-2 rounded-2xl border border-pink-100 bg-white px-3 py-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-semibold text-[#2a1824]">
+                        {s.userAgent?.slice(0, 38) || 'Web Device'}
+                      </p>
+                      <p className="text-[10px] text-[#8e6e80]">{s.ipAddress || 'Active session'}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleRevokeSession(s.id)}
+                      className="shrink-0 rounded-xl bg-rose-50 px-2.5 py-1 text-[10px] font-bold text-rose-600 hover:bg-rose-100"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
 
           {/* Logout Button pinned cleanly at the VERY BOTTOM */}
           <div className="pt-2">

@@ -26,6 +26,13 @@ export const authApi = {
   saveKeyBackup: (encryptedKeyBackup) =>
     api.put('/auth/key-backup', { encryptedKeyBackup }).then((r) => r.data.data),
   getKeyBackup: () => api.get('/auth/key-backup').then((r) => r.data.data),
+  updateMood: (moodEmoji, moodText) =>
+    api.put('/auth/mood', { moodEmoji, moodText }).then((r) => r.data.data.mood),
+  updatePreferences: (payload) =>
+    api.put('/auth/preferences', payload).then((r) => r.data.data.preferences),
+  getSessions: () => api.get('/auth/sessions').then((r) => r.data.data.sessions),
+  revokeSession: (sessionId) =>
+    api.delete(`/auth/sessions/${sessionId}`).then((r) => r.data.data),
 };
 
 export const usersApi = {
@@ -60,6 +67,22 @@ export const conversationsApi = {
     api
       .post(`/conversations/${conversationId}/messages/${messageId}/react`, { emoji })
       .then((r) => r.data.data),
+  editMessage: (conversationId, messageId, payload) =>
+    api
+      .patch(`/conversations/${conversationId}/messages/${messageId}`, payload)
+      .then((r) => r.data.data.message),
+  starMessage: (conversationId, messageId) =>
+    api
+      .post(`/conversations/${conversationId}/messages/${messageId}/star`)
+      .then((r) => r.data.data),
+  pinMessage: (conversationId, messageId) =>
+    api.patch(`/conversations/${conversationId}/pin`, { messageId }).then((r) => r.data.data),
+  updateSettings: (conversationId, payload) =>
+    api.patch(`/conversations/${conversationId}/settings`, payload).then((r) => r.data.data),
+  getLoveNotes: (conversationId) =>
+    api.get(`/conversations/${conversationId}/love-notes`).then((r) => r.data.data.notes),
+  saveLoveNote: (conversationId, payload) =>
+    api.post(`/conversations/${conversationId}/love-notes`, payload).then((r) => r.data.data.note),
 };
 
 export const mediaApi = {
@@ -131,6 +154,7 @@ export const snapsApi = {
   inbox: () => api.get('/snaps/inbox').then((r) => r.data.data),
   open: (id) => api.post(`/snaps/${id}/open`).then((r) => r.data.data.snap),
   wipe: (id) => api.delete(`/snaps/${id}/wipe`).then((r) => r.data.data),
+  notifyScreenshot: (id) => api.post(`/snaps/${id}/screenshot`).then((r) => r.data.data),
   streaks: () => api.get('/streaks').then((r) => r.data.data.streaks),
 };
 

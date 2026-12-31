@@ -92,6 +92,31 @@ export const useChatStore = create((set, get) => ({
     }));
   },
 
+  updateConversationMetaLocal(conversationId, patch) {
+    set((s) => {
+      const next = s.conversations.map((c) =>
+        c.id === conversationId ? { ...c, ...patch } : c
+      );
+      writeCachedConvs(next);
+      return { conversations: next };
+    });
+  },
+
+  updateMessageEditedLocal(conversationId, messageId, patch) {
+    set((s) => {
+      const existing = s.messagesByConv[conversationId];
+      if (!existing) return s;
+      return {
+        messagesByConv: {
+          ...s.messagesByConv,
+          [conversationId]: existing.map((m) =>
+            m.id === messageId ? { ...m, ...patch } : m
+          ),
+        },
+      };
+    });
+  },
+
   setConversationMessages(conversationId, messages) {
     set((s) => ({
       messagesByConv: { ...s.messagesByConv, [conversationId]: messages },

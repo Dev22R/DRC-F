@@ -18,6 +18,16 @@ import {
   ShieldCheck,
   Loader2,
   Heart,
+  Phone,
+  Video,
+  Sparkles,
+  Tv,
+  MapPin,
+  Timer,
+  Star,
+  Pin,
+  Archive,
+  CalendarHeart,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { conversationsApi, keysApi, mediaApi } from '../api/endpoints.js';
@@ -27,11 +37,16 @@ import { getSocket } from '../services/socket.js';
 import { encryptForRecipient, decryptFromSender } from '../crypto/messageCipher.js';
 import { compressImage, encryptMediaBlob } from '../crypto/mediaCipher.js';
 import { localDb } from '../db/localDb.js';
+import { enqueueOutbox, readOutbox, removeOutboxItem } from '../utils/offlineOutbox.js';
+import { hapticTap } from '../utils/haptics.js';
 import MessageBubble from '../components/chat/MessageBubble.jsx';
 import NewChatModal from '../components/chat/NewChatModal.jsx';
 import SafetyNumberModal from '../components/chat/SafetyNumberModal.jsx';
 import SnapCameraModal from '../components/snaps/SnapCameraModal.jsx';
 import ChatLightbox from '../components/chat/ChatLightbox.jsx';
+import CallModal from '../components/chat/CallModal.jsx';
+import WatchTogetherModal from '../components/chat/WatchTogetherModal.jsx';
+import LoveNoteModal from '../components/chat/LoveNoteModal.jsx';
 import UploadProgressBar from '../components/ui/UploadProgressBar.jsx';
 import ConfirmModal from '../components/ui/ConfirmModal.jsx';
 import { ChatListSkeleton } from '../components/ui/Skeletons.jsx';
@@ -56,6 +71,8 @@ export default function ChatsPage() {
     markMessageDeletedLocal,
     updateMessageReactionsLocal,
     updateConversationThemeLocal,
+    updateConversationMetaLocal,
+    updateMessageEditedLocal,
     isStale,
     setActiveConversation,
     clearUnreadCount,
@@ -83,6 +100,16 @@ export default function ChatsPage() {
   const [showNewChat, setShowNewChat] = useState(false);
   const [showSafety, setShowSafety] = useState(false);
   const [showThemes, setShowThemes] = useState(false);
+  const [showExtras, setShowExtras] = useState(false);
+  const [showChatSearch, setShowChatSearch] = useState(false);
+  const [chatSearchQuery, setChatSearchQuery] = useState('');
+  const [onlyStarred, setOnlyStarred] = useState(false);
+  const [showArchived, setShowArchived] = useState(false);
+  const [replyToMsg, setReplyToMsg] = useState(null);
+  const [editingMsg, setEditingMsg] = useState(null);
+  const [showWatch, setShowWatch] = useState(false);
+  const [showLoveNote, setShowLoveNote] = useState(false);
+  const [activeCall, setActiveCall] = useState(null);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [peerPubKey, setPeerPubKey] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
@@ -287,19 +314,62 @@ export default function ChatsPage() {
       }
     };
 
+    const handleEdited = async (msg) => {
+      updateMessageEditedLocal(msg.conversationId, msg.id, {
+        ciphertext: msg.ciphertext,
+        iv: msg.iv,
+        senderEphKey: msg.senderEphKey,
+        editedAt: msg.editedAt,
+      });
+      await decryptOne(msg);
+    };
+
+    const handleStarred = ({ conversationId, messageId, isStarred }) => {
+      updateMessageEditedLocal(conversationId, messageId, { isStarred });
+    };
+
+    const handlePin = ({ conversationId, pinnedMessageId }) => {
+      updateConversationMetaLocal(conversationId, { pinnedMessageId });
+    };
+
+    const handleSettings = ({ conversationId, ...rest }) => {
+      updateConversationMetaLocal(conversationId, rest);
+    };
+
+    const handleIncomingCall = (payload) => {
+      setActiveCall({
+        incoming: true,
+        peerId: payload.fromUserId,
+        peerName: payload.fromName || 'Partner',
+        conversationId: payload.conversationId,
+        callType: payload.callType || 'audio',
+        offer: payload.offer,
+      });
+    };
+
     socket.on('message:new', handleNew);
     socket.on('message:status', handleStatus);
     socket.on('message:deleted', handleDeleted);
     socket.on('message:reaction', handleReaction);
     socket.on('conversation:theme', handleTheme);
+    socket.on('message:edited', handleEdited);
+    socket.on('message:starred', handleStarred);
+    socket.on('conversation:pin', handlePin);
+    socket.on('conversation:settings', handleSettings);
+    socket.on('call:offer', handleIncomingCall);
     return () => {
       socket.off('message:new', handleNew);
       socket.off('message:status', handleStatus);
       socket.off('message:deleted', handleDeleted);
       socket.off('message:reaction', handleReaction);
       socket.off('conversation:theme', handleTheme);
+      socket.off('message:edited', handleEdited);
+      socket.off('message:starred', handleStarred);
+      socket.off('conversation:pin', handlePin);
+      socket.off('conversation:settings', handleSettings);
+      socket.off('call:offer', handleIncomingCall);
     };
-  }, [activeConversationId, appendMessage, updateMessageStatusLocal, markMessageDeletedLocal, updateMessageReactionsLocal, updateConversationThemeLocal, decryptOne, loadConversations, clearUnreadCount, user?.id]);
+  }, [activeConversationId, appendMessage, updateMessageStatusLocal, markMessageDeletedLocal, updateMessageReactionsLocal, updateConversationThemeLocal, updateConversationMetaLocal, updateMessageEditedLocal, decryptOne, loadConversations, clearUnreadCount, user?.id]);
 
   useEffect(() => {
     if (!activeConversationId) return;
@@ -333,7 +403,7 @@ export default function ChatsPage() {
     }
   };
 
-  const sendEncryptedPayload = async (messageType, plaintext, tempId = null) => {
+  const sendEncryptedPayload = async (messageType, plaintext, tempId = null, replyToId = null) => {
     const pubKey = await ensurePeerKey();
     if (!pubKey) {
       if (tempId) removeMessageLocal(activeConversationId, tempId);
@@ -359,8 +429,21 @@ export default function ChatsPage() {
       loadConversations(true);
     };
 
+    if (!navigator.onLine) {
+      enqueueOutbox({
+        tempId,
+        conversationId: activeConversationId,
+        messageType,
+        enc,
+        plaintext,
+        replyToId,
+      });
+      toast.info('Offline — message queued & will send automatically when online');
+      return;
+    }
+
     if (socket?.connected) {
-      socket.emit('message:send', { conversationId: activeConversationId, messageType, ...enc }, (ack) => {
+      socket.emit('message:send', { conversationId: activeConversationId, messageType, replyToId, ...enc }, (ack) => {
         if (ack?.ok && ack.message) {
           saveLocal(ack.message);
         } else {
@@ -369,18 +452,71 @@ export default function ChatsPage() {
         }
       });
     } else {
-      const saved = await conversationsApi.sendMessage(activeConversationId, { messageType, ...enc });
+      const saved = await conversationsApi.sendMessage(activeConversationId, { messageType, replyToId, ...enc });
       await saveLocal(saved);
     }
   };
+
+  // Auto-flush offline outbox when browser reconnects
+  useEffect(() => {
+    const flushOutbox = async () => {
+      const queue = readOutbox();
+      if (queue.length === 0) return;
+      for (const item of queue) {
+        try {
+          const saved = await conversationsApi.sendMessage(item.conversationId, {
+            messageType: item.messageType,
+            replyToId: item.replyToId || null,
+            ...item.enc,
+          });
+          await localDb.messages.put({
+            id: saved.id,
+            conversationId: saved.conversationId,
+            plaintext: item.plaintext,
+            createdAt: saved.createdAt,
+          });
+          cacheDecrypted(saved.id, item.plaintext);
+          replaceTempMessage(item.conversationId, item.tempId, saved);
+          removeOutboxItem(item.tempId);
+        } catch {
+          break;
+        }
+      }
+    };
+    window.addEventListener('online', flushOutbox);
+    return () => window.removeEventListener('online', flushOutbox);
+  }, [cacheDecrypted, replaceTempMessage]);
 
   const handleSendText = async (e) => {
     e.preventDefault();
     const trimmed = text.trim();
     if (!trimmed || !activeConversationId || sending) return;
+    hapticTap();
     setSending(true);
     setText('');
     clearUnreadCount(activeConversationId);
+
+    // Edit existing message flow
+    if (editingMsg) {
+      try {
+        const pubKey = await ensurePeerKey();
+        if (!pubKey) return;
+        const enc = await encryptForRecipient(trimmed, pubKey);
+        const updated = await conversationsApi.editMessage(activeConversationId, editingMsg.id, enc);
+        cacheDecrypted(editingMsg.id, trimmed);
+        updateMessageEditedLocal(activeConversationId, editingMsg.id, { editedAt: updated.editedAt || new Date().toISOString() });
+        setEditingMsg(null);
+        toast.success('Message edited');
+      } catch (err) {
+        toast.error(err?.response?.data?.error?.message || 'Could not edit message');
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
+
+    const currentReplyId = replyToMsg?.id || null;
+    setReplyToMsg(null);
 
     // Optimistic instant bubble (clock -> tick on server ack)
     const tempId = `temp-${Date.now()}`;
@@ -390,13 +526,14 @@ export default function ChatsPage() {
       conversationId: activeConversationId,
       senderId: user?.id,
       messageType: 'TEXT',
+      replyToId: currentReplyId,
       status: 'SENT',
       createdAt: new Date().toISOString(),
       _optimistic: true,
     });
 
     try {
-      await sendEncryptedPayload('TEXT', trimmed, tempId);
+      await sendEncryptedPayload('TEXT', trimmed, tempId, currentReplyId);
       getSocket()?.emit('typing:stop', { conversationId: activeConversationId });
     } catch {
       removeMessageLocal(activeConversationId, tempId);
@@ -405,6 +542,93 @@ export default function ChatsPage() {
     } finally {
       setSending(false);
     }
+  };
+
+  const handleStarToggle = async (msg) => {
+    try {
+      const res = await conversationsApi.starMessage(activeConversationId, msg.id);
+      updateMessageEditedLocal(activeConversationId, msg.id, { isStarred: res.isStarred });
+      toast.success(res.isStarred ? 'Saved to Memories ⭐' : 'Removed from Memories');
+    } catch {
+      toast.error('Could not update memory');
+    }
+  };
+
+  const handlePinToggle = async (msg) => {
+    const nextPinId = activeConv?.pinnedMessageId === msg?.id ? null : msg?.id || null;
+    try {
+      await conversationsApi.pinMessage(activeConversationId, nextPinId);
+      updateConversationMetaLocal(activeConversationId, { pinnedMessageId: nextPinId });
+      toast.success(nextPinId ? 'Message pinned 📌' : 'Message unpinned');
+    } catch {
+      toast.error('Could not update pin');
+    }
+  };
+
+  const handleCycleDisappear = async () => {
+    const curr = activeConv?.disappearAfterSec || 0;
+    const next = curr === 0 ? 3600 : curr === 3600 ? 86400 : 0;
+    try {
+      await conversationsApi.updateSettings(activeConversationId, { disappearAfterSec: next });
+      updateConversationMetaLocal(activeConversationId, { disappearAfterSec: next });
+      toast.success(next === 0 ? 'Disappearing messages off' : next === 3600 ? 'Messages vanish in 1 hour' : 'Messages vanish in 24 hours');
+    } catch {
+      toast.error('Could not update timer');
+    }
+  };
+
+  const handleSetSpecialDate = async () => {
+    const title = window.prompt('Special occasion name (e.g. Anniversary, Birthday):', activeConv?.specialDateTitle || '');
+    if (!title) return;
+    const dateStr = window.prompt('Date (YYYY-MM-DD):', activeConv?.specialDateAt ? activeConv.specialDateAt.slice(0, 10) : '');
+    if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return;
+    try {
+      const iso = new Date(`${dateStr}T00:00:00.000Z`).toISOString();
+      await conversationsApi.updateSettings(activeConversationId, { specialDateTitle: title, specialDateAt: iso });
+      updateConversationMetaLocal(activeConversationId, { specialDateTitle: title, specialDateAt: iso });
+      toast.success('Special date countdown saved! 💕');
+    } catch {
+      toast.error('Could not save special date');
+    }
+  };
+
+  const handleToggleArchive = async () => {
+    const next = !activeConv?.isArchived;
+    try {
+      await conversationsApi.updateSettings(activeConversationId, { isArchived: next });
+      updateConversationMetaLocal(activeConversationId, { isArchived: next });
+      toast.success(next ? 'Chat hidden in Archive' : 'Chat restored');
+      if (next) navigate('/chats');
+    } catch {
+      toast.error('Could not update chat');
+    }
+  };
+
+  const handleShareLocation = () => {
+    if (!navigator.geolocation) {
+      toast.error('Location not supported on this device');
+      return;
+    }
+    setShowExtras(false);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const { latitude, longitude } = pos.coords;
+        const link = `📍 My live location: https://maps.google.com/?q=${latitude.toFixed(6)},${longitude.toFixed(6)}`;
+        const tempId = `temp-loc-${Date.now()}`;
+        cacheDecrypted(tempId, link);
+        appendMessage(activeConversationId, {
+          id: tempId,
+          conversationId: activeConversationId,
+          senderId: user?.id,
+          messageType: 'TEXT',
+          status: 'SENT',
+          createdAt: new Date().toISOString(),
+          _optimistic: true,
+        });
+        await sendEncryptedPayload('TEXT', link, tempId);
+      },
+      () => toast.error('Location permission denied')
+    );
   };
 
   const handleSelectTheme = async (themeKey) => {
@@ -628,10 +852,29 @@ export default function ChatsPage() {
   };
 
   const filteredConvs = conversations.filter((c) => {
+    if (Boolean(c.isArchived) !== showArchived) return false;
     const peer = c.peers?.[0];
     const target = `${peer?.displayName || ''} ${peer?.username || ''}`.toLowerCase();
     return target.includes(search.toLowerCase());
   });
+
+  const archivedCount = conversations.filter((c) => c.isArchived).length;
+  const visibleMessages = messages.filter((m) => {
+    if (onlyStarred && !m.isStarred) return false;
+    if (chatSearchQuery.trim()) {
+      const plain = String(decryptedCache[m.id] || '').toLowerCase();
+      return plain.includes(chatSearchQuery.trim().toLowerCase());
+    }
+    return true;
+  });
+
+  const pinnedMsg = activeConv?.pinnedMessageId
+    ? messages.find((m) => m.id === activeConv.pinnedMessageId && !m.isDeleted)
+    : null;
+
+  const specialDaysLeft = activeConv?.specialDateAt
+    ? Math.ceil((new Date(activeConv.specialDateAt).getTime() - Date.now()) / (1000 * 60 * 60 * 24))
+    : null;
 
   const isPeerOnline = activePeer ? onlineMap[activePeer.id] ?? activePeer.isOnline : false;
 
@@ -678,6 +921,16 @@ export default function ChatsPage() {
               className="w-full rounded-2xl border border-pink-200/80 bg-[#fff5f8] py-2.5 pr-4 pl-10 text-sm text-[#2a1824] placeholder-pink-300 outline-none focus:border-pink-400"
             />
           </div>
+          {archivedCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowArchived((v) => !v)}
+              className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-pink-50 px-3 py-1 text-[11px] font-semibold text-pink-700 hover:bg-pink-100"
+            >
+              <Archive className="h-3.5 w-3.5" />
+              {showArchived ? 'Back to Chats' : `Hidden Archive (${archivedCount})`}
+            </button>
+          )}
         </div>
 
         <div className="flex-1 space-y-1.5 overflow-y-auto px-3 pb-4">
@@ -788,8 +1041,16 @@ export default function ChatsPage() {
                     )}
                   </div>
                   <div>
-                    <h2 className="text-sm font-bold text-[#2a1824]">
-                      {activePeer?.displayName || activePeer?.username}
+                    <h2 className="flex items-center gap-1.5 text-sm font-bold text-[#2a1824]">
+                      <span>{activePeer?.displayName || activePeer?.username}</span>
+                      {activePeer?.moodEmoji && (
+                        <span
+                          title={activePeer.moodText || ''}
+                          className="rounded-full bg-pink-100 px-1.5 py-0.5 text-[10px] font-medium"
+                        >
+                          {activePeer.moodEmoji} {activePeer.moodText}
+                        </span>
+                      )}
                     </h2>
                     <p className="text-[11px] text-[#7a586b]">
                       {isActiveTyping
@@ -805,21 +1066,170 @@ export default function ChatsPage() {
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setShowThemes((v) => !v)}
-                  title="Change Chat Theme (Both Users)"
+                  onClick={() =>
+                    activePeer?.id &&
+                    setActiveCall({
+                      incoming: false,
+                      peerId: activePeer.id,
+                      peerName: activePeer.displayName || activePeer.username,
+                      conversationId: activeConversationId,
+                      callType: 'audio',
+                    })
+                  }
+                  title="Voice Call"
                   className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-pink-200 bg-pink-50 text-pink-600 transition hover:bg-pink-100"
                 >
-                  <Palette className="h-4 w-4" />
+                  <Phone className="h-4 w-4" />
                 </button>
                 <button
-                  onClick={() => setShowSafety(true)}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100"
+                  type="button"
+                  onClick={() =>
+                    activePeer?.id &&
+                    setActiveCall({
+                      incoming: false,
+                      peerId: activePeer.id,
+                      peerName: activePeer.displayName || activePeer.username,
+                      conversationId: activeConversationId,
+                      callType: 'video',
+                    })
+                  }
+                  title="Video Call"
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-pink-200 bg-pink-50 text-pink-600 transition hover:bg-pink-100"
                 >
-                  <ShieldCheck className="h-4 w-4" />
-                  <span className="hidden sm:inline">Verify</span>
+                  <Video className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowExtras((v) => !v)}
+                  title="More Love-Space Features"
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-pink-200 bg-gradient-to-br from-pink-500 to-rose-500 text-white shadow-sm transition hover:brightness-105"
+                >
+                  <Sparkles className="h-4 w-4" />
                 </button>
               </div>
             </header>
+
+            {/* Special Date Countdown / Pinned Message Strip */}
+            {(specialDaysLeft !== null || pinnedMsg) && (
+              <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-pink-200/60 bg-white/90 px-3 py-1.5 text-[11px] sm:px-5">
+                {specialDaysLeft !== null && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-pink-100 px-2.5 py-0.5 font-semibold text-pink-700">
+                    <CalendarHeart className="h-3 w-3" />
+                    {activeConv.specialDateTitle}: {specialDaysLeft >= 0 ? `${specialDaysLeft}d left` : 'Today! 🎉'}
+                  </span>
+                )}
+                {pinnedMsg && (
+                  <button
+                    type="button"
+                    onClick={() => handlePinToggle(pinnedMsg)}
+                    className="inline-flex max-w-full items-center gap-1 rounded-full bg-purple-50 px-2.5 py-0.5 font-medium text-purple-700"
+                  >
+                    <Pin className="h-3 w-3 shrink-0" />
+                    <span className="truncate">{decryptedCache[pinnedMsg.id] || 'Pinned message'}</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Quick Features Strip */}
+            {showExtras && (
+              <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-pink-200/70 bg-white/95 px-3 py-2.5 backdrop-blur-xl sm:px-5">
+                <button
+                  type="button"
+                  onClick={() => { setShowExtras(false); setShowLoveNote(true); }}
+                  className="inline-flex items-center gap-1 rounded-xl bg-pink-50 px-2.5 py-1.5 text-[11px] font-semibold text-pink-700"
+                >
+                  <Sparkles className="h-3.5 w-3.5" /> Love Note
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setShowExtras(false); setShowWatch(true); }}
+                  className="inline-flex items-center gap-1 rounded-xl bg-rose-50 px-2.5 py-1.5 text-[11px] font-semibold text-rose-700"
+                >
+                  <Tv className="h-3.5 w-3.5" /> Watch Together
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setShowExtras(false); setShowThemes((v) => !v); }}
+                  className="inline-flex items-center gap-1 rounded-xl bg-purple-50 px-2.5 py-1.5 text-[11px] font-semibold text-purple-700"
+                >
+                  <Palette className="h-3.5 w-3.5" /> Theme
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setShowExtras(false); setShowChatSearch((v) => !v); }}
+                  className="inline-flex items-center gap-1 rounded-xl bg-sky-50 px-2.5 py-1.5 text-[11px] font-semibold text-sky-700"
+                >
+                  <Search className="h-3.5 w-3.5" /> Search
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setShowExtras(false); setOnlyStarred((v) => !v); }}
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold',
+                    onlyStarred ? 'bg-amber-400 text-white' : 'bg-amber-50 text-amber-700'
+                  )}
+                >
+                  <Star className="h-3.5 w-3.5" /> Memories
+                </button>
+                <button
+                  type="button"
+                  onClick={handleShareLocation}
+                  className="inline-flex items-center gap-1 rounded-xl bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700"
+                >
+                  <MapPin className="h-3.5 w-3.5" /> Location
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCycleDisappear}
+                  className="inline-flex items-center gap-1 rounded-xl bg-orange-50 px-2.5 py-1.5 text-[11px] font-semibold text-orange-700"
+                >
+                  <Timer className="h-3.5 w-3.5" />
+                  {activeConv?.disappearAfterSec === 3600 ? 'Vanish 1h' : activeConv?.disappearAfterSec === 86400 ? 'Vanish 24h' : 'Vanish Off'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSetSpecialDate}
+                  className="inline-flex items-center gap-1 rounded-xl bg-pink-50 px-2.5 py-1.5 text-[11px] font-semibold text-pink-700"
+                >
+                  <CalendarHeart className="h-3.5 w-3.5" /> Countdown
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleArchive}
+                  className="inline-flex items-center gap-1 rounded-xl bg-zinc-100 px-2.5 py-1.5 text-[11px] font-semibold text-zinc-700"
+                >
+                  <Archive className="h-3.5 w-3.5" /> {activeConv?.isArchived ? 'Unhide' : 'Hide'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setShowExtras(false); setShowSafety(true); }}
+                  className="inline-flex items-center gap-1 rounded-xl bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" /> Verify
+                </button>
+              </div>
+            )}
+
+            {/* In-Chat Search Strip */}
+            {showChatSearch && (
+              <div className="flex shrink-0 items-center gap-2 border-b border-pink-200/70 bg-white/95 px-3 py-2 sm:px-5">
+                <Search className="h-4 w-4 text-pink-400" />
+                <input
+                  value={chatSearchQuery}
+                  onChange={(e) => setChatSearchQuery(e.target.value)}
+                  placeholder="Search messages in this chat..."
+                  className="flex-1 bg-transparent text-sm outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => { setChatSearchQuery(''); setShowChatSearch(false); }}
+                  className="rounded-lg p-1 text-pink-500"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            )}
 
             {/* 5 Shared Chat Wallpaper / Theme Picker Strip */}
             {showThemes && (
@@ -880,10 +1290,12 @@ export default function ChatsPage() {
                   <Loader2 className="h-5 w-5 animate-spin text-pink-500" />
                 </div>
               )}
-              {messages.map((msg, idx) => {
-                const prevDate = idx > 0 ? formatDateLabel(messages[idx - 1].createdAt) : '';
+              {visibleMessages.map((msg, idx) => {
+                const prevDate = idx > 0 ? formatDateLabel(visibleMessages[idx - 1].createdAt) : '';
                 const currDate = formatDateLabel(msg.createdAt);
                 const showDate = currDate && currDate !== prevDate;
+                const replyTarget = msg.replyToId ? messages.find((m) => m.id === msg.replyToId) : null;
+                const replyPreviewText = replyTarget ? decryptedCache[replyTarget.id] || 'Message' : null;
                 return (
                   <div key={msg.id} className="space-y-2.5">
                     {showDate && (
@@ -898,7 +1310,12 @@ export default function ChatsPage() {
                       isMine={msg.senderId === user?.id}
                       currentUserId={user?.id}
                       decryptedContent={decryptedCache[msg.id]}
+                      replyPreviewText={replyPreviewText}
                       onDeleteRequest={setDeleteTarget}
+                      onReplyRequest={(m) => { setEditingMsg(null); setReplyToMsg(m); }}
+                      onEditRequest={(m) => { setReplyToMsg(null); setEditingMsg(m); setText(String(decryptedCache[m.id] || '')); }}
+                      onStarToggle={handleStarToggle}
+                      onPinToggle={handlePinToggle}
                       onOpenLightbox={(msgId) => setLightboxMsgId(msgId)}
                       onReact={handleReact}
                     />
@@ -946,6 +1363,27 @@ export default function ChatsPage() {
                 </button>
               </div>
             ) : (
+            <>
+            {(replyToMsg || editingMsg) && (
+              <div className="flex shrink-0 items-center justify-between gap-2 border-t border-pink-200/70 bg-pink-50/90 px-4 py-2 text-xs">
+                <div className="min-w-0">
+                  <span className="font-bold text-pink-600">
+                    {editingMsg ? 'Editing message: ' : 'Replying to: '}
+                  </span>
+                  <span className="truncate text-[#5b3d4e]">
+                    {decryptedCache[(editingMsg || replyToMsg).id] || 'Message'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => { setReplyToMsg(null); setEditingMsg(null); }}
+                  className="rounded-lg p-1 text-pink-500"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
             <form
               onSubmit={handleSendText}
               className="safe-bottom flex shrink-0 items-center gap-2 border-t border-pink-200/60 bg-white/95 px-3 py-3 shadow-[0_-4px_20px_-14px_rgba(219,39,119,0.2)] backdrop-blur-xl sm:px-5"
@@ -1005,6 +1443,7 @@ export default function ChatsPage() {
                 </button>
               )}
             </form>
+            </>
             )}
           </>
         )}
@@ -1040,6 +1479,22 @@ export default function ChatsPage() {
         myPubKey={keyBundle?.identityPublicKey}
         peerPubKey={peerPubKey}
       />
+
+      <WatchTogetherModal
+        open={showWatch}
+        conversationId={activeConversationId}
+        onClose={() => setShowWatch(false)}
+      />
+
+      <LoveNoteModal
+        open={showLoveNote}
+        conversationId={activeConversationId}
+        userId={user?.id}
+        peerName={activePeer?.displayName || activePeer?.username}
+        onClose={() => setShowLoveNote(false)}
+      />
+
+      <CallModal call={activeCall} onClose={() => setActiveCall(null)} />
 
       <SnapCameraModal
         open={cameraOpen}

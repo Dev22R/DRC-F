@@ -9,6 +9,7 @@ export default function SnapCameraModal({ open, onClose, onCapture, onPickGaller
   const [capturedBlob, setCapturedBlob] = useState(null);
   const [previewUrl, setPreviewUrl] = useState(null);
   const [cameraError, setCameraError] = useState('');
+  const [caption, setCaption] = useState('');
 
   const stopCamera = useCallback(() => {
     if (streamRef.current) {
@@ -60,6 +61,7 @@ export default function SnapCameraModal({ open, onClose, onCapture, onPickGaller
       setCapturedBlob(null);
       setPreviewUrl(null);
       setCameraError('');
+      setCaption('');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -111,14 +113,45 @@ export default function SnapCameraModal({ open, onClose, onCapture, onPickGaller
     setPreviewUrl(null);
   };
 
-  const handleSend = () => {
+  const handleSend = async () => {
     if (!capturedBlob || capturedBlob.size === 0) return;
+    let finalBlob = capturedBlob;
+
+    // Burn optional caption neatly onto the image before encrypting & sending
+    if (caption.trim()) {
+      try {
+        const img = new Image();
+        await new Promise((res, rej) => {
+          img.onload = res;
+          img.onerror = rej;
+          img.src = previewUrl;
+        });
+        const c = document.createElement('canvas');
+        c.width = img.width;
+        c.height = img.height;
+        const ctx = c.getContext('2d');
+        ctx.drawImage(img, 0, 0);
+        ctx.fillStyle = 'rgba(0,0,0,0.55)';
+        const barH = Math.max(48, Math.round(c.height * 0.08));
+        ctx.fillRect(0, c.height * 0.72, c.width, barH);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = `bold ${Math.max(20, Math.round(barH * 0.45))}px sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(caption.trim(), c.width / 2, c.height * 0.72 + barH / 2);
+        const captioned = await new Promise((res) => c.toBlob(res, 'image/jpeg', 0.84));
+        if (captioned && captioned.size > 0) finalBlob = captioned;
+      } catch {
+        // fallback to uncaptioned photo
+      }
+    }
+
     const fileName = `snap-${Date.now()}.jpg`;
     let file;
     try {
-      file = new File([capturedBlob], fileName, { type: 'image/jpeg' });
+      file = new File([finalBlob], fileName, { type: 'image/jpeg' });
     } catch {
-      file = capturedBlob;
+      file = finalBlob;
       file.name = fileName;
     }
     onCapture(file);
@@ -167,7 +200,18 @@ export default function SnapCameraModal({ open, onClose, onCapture, onPickGaller
               </button>
             </div>
           ) : previewUrl ? (
-            <img src={previewUrl} alt="Snap preview" className="h-full w-full object-cover" />
+            <div className="relative h-full w-full">
+              <img src={previewUrl} alt="Snap preview" className="h-full w-full object-cover" />
+              <div className="absolute right-0 bottom-28 left-0 px-4">
+                <input
+                  value={caption}
+                  onChange={(e) => setCaption(e.target.value)}
+                  maxLength={80}
+                  placeholder="Add a caption..."
+                  className="w-full rounded-full bg-black/55 px-4 py-2 text-center text-sm text-white placeholder-white/70 backdrop-blur-md outline-none focus:bg-black/75"
+                />
+              </div>
+            </div>
           ) : (
             <video
               ref={videoRef}
