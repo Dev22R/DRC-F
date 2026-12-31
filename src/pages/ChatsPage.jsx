@@ -58,6 +58,7 @@ export default function ChatsPage() {
     updateConversationThemeLocal,
     isStale,
     setActiveConversation,
+    clearUnreadCount,
     onlineMap,
     typingMap,
     decryptedCache,
@@ -187,6 +188,7 @@ export default function ChatsPage() {
   useEffect(() => {
     if (!activeConversationId) return;
     justOpenedRef.current = true;
+    clearUnreadCount(activeConversationId);
     const socket = getSocket();
     const joinRoom = () => socket?.emit('conversation:join', { conversationId: activeConversationId });
     joinRoom();
@@ -197,6 +199,8 @@ export default function ChatsPage() {
     const stale = isStale('messagesFetchedAt', activeConversationId);
 
     (async () => {
+      // Always mark read on backend even when messages are served from cache
+      conversationsApi.markRead(activeConversationId).catch(() => {});
       if (!hasCached) setLoadingMsgs(true);
       if (hasCached && !stale) {
         setLoadingMsgs(false);
@@ -209,7 +213,6 @@ export default function ChatsPage() {
         for (const m of chronological) {
           decryptOne(m);
         }
-        await conversationsApi.markRead(activeConversationId).catch(() => {});
       } catch {
         if (!hasCached) toast.error('Failed to load messages');
       } finally {
@@ -223,7 +226,7 @@ export default function ChatsPage() {
       socket?.emit('conversation:leave', { conversationId: activeConversationId });
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeConversationId, decryptOne]);
+  }, [activeConversationId, decryptOne, clearUnreadCount]);
 
   useEffect(() => {
     if (!activePeer?.id) return;
@@ -253,9 +256,11 @@ export default function ChatsPage() {
     const handleNew = async (msg) => {
       appendMessage(msg.conversationId, msg);
       if (msg.conversationId === activeConversationId) {
+        clearUnreadCount(activeConversationId);
         await decryptOne(msg);
         if (msg.senderId !== user?.id) {
           socket.emit('message:ack', { messageId: msg.id, status: 'READ' });
+          conversationsApi.markRead(activeConversationId).catch(() => {});
         }
       } else if (msg.senderId !== user?.id) {
         socket.emit('message:ack', { messageId: msg.id, status: 'DELIVERED' });
@@ -294,7 +299,7 @@ export default function ChatsPage() {
       socket.off('message:reaction', handleReaction);
       socket.off('conversation:theme', handleTheme);
     };
-  }, [activeConversationId, appendMessage, updateMessageStatusLocal, markMessageDeletedLocal, updateMessageReactionsLocal, updateConversationThemeLocal, decryptOne, loadConversations, user?.id]);
+  }, [activeConversationId, appendMessage, updateMessageStatusLocal, markMessageDeletedLocal, updateMessageReactionsLocal, updateConversationThemeLocal, decryptOne, loadConversations, clearUnreadCount, user?.id]);
 
   useEffect(() => {
     if (!activeConversationId) return;
@@ -375,6 +380,7 @@ export default function ChatsPage() {
     if (!trimmed || !activeConversationId || sending) return;
     setSending(true);
     setText('');
+    clearUnreadCount(activeConversationId);
 
     // Optimistic instant bubble (clock -> tick on server ack)
     const tempId = `temp-${Date.now()}`;
@@ -562,7 +568,13 @@ export default function ChatsPage() {
     setUploadProgress(5);
     setUploadLabel(`${prefix}Preparing file...`);
     try {
-      const prepared = file.type.startsWith('image/') ? await compressImage(file) : file;
+      const isCameraSnap = file.name?.startsWith('snap-') && file.size > 0 && file.size < 2 * 1024 * 1024;
+      const compressed =
+        !isCameraSnap && file.type?.startsWith('image/') ? await compressImage(file) : file;
+      const prepared = compressed && compressed.size > 0 ? compressed : file;
+      if (!prepared || prepared.size === 0) {
+        throw new Error('Captured photo is empty');
+      }
       setUploadProgress(15);
       setUploadLabel(`${prefix}Locking privately...`);
       const { encryptedBlob, mediaKey, iv, mimeType } = await encryptMediaBlob(prepared);
@@ -578,15 +590,17 @@ export default function ChatsPage() {
         objectKey,
         mediaKey,
         iv,
-        mimeType: mimeType || file.type || 'application/octet-stream',
+        mimeType: mimeType || file.type || 'image/jpeg',
         fileName: file.name || undefined,
-        fileSize: file.size || undefined,
+        fileSize: prepared.size || file.size || undefined,
       });
       await sendEncryptedPayload(msgType, metaJson, tempId);
       setUploadProgress(100);
-    } catch {
+    } catch (err) {
+      console.error('[sendChatFile] failed:', err);
       removeMessageLocal(activeConversationId, tempId);
-      toast.error(`Could not send ${file.name || 'file'}`);
+      const reason = err?.response?.data?.error?.message || err?.message || '';
+      toast.error(reason ? `Failed: ${reason}` : `Could not send ${file.name || 'file'}`);
     } finally {
       URL.revokeObjectURL(previewUrl);
     }

@@ -10,6 +10,26 @@ import { connectSocket, disconnectSocket } from '../services/socket.js';
 import { getOrCreateLocalKeyBundle, generateOneTimePreKeys } from '../crypto/keyManager.js';
 import { useChatStore } from './chatStore.js';
 
+const USER_STORAGE_KEY = 'love_space_user_v1';
+
+function readCachedUser() {
+  try {
+    const raw = localStorage.getItem(USER_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedUser(user) {
+  try {
+    if (user) localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(user));
+    else localStorage.removeItem(USER_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export const useAuthStore = create((set, get) => ({
   user: null,
   keyBundle: null,
@@ -21,12 +41,41 @@ export const useAuthStore = create((set, get) => ({
       get().clearSession();
     });
 
+    const rt = getStoredRefreshToken();
+    const cachedUser = readCachedUser();
+
+    // Instant 0ms startup for logged-out visitors (don't block UI on backend!)
+    if (!rt) {
+      setAccessToken(null);
+      writeCachedUser(null);
+      set({
+        user: null,
+        keyBundle: null,
+        isAuthenticated: false,
+        isBootstrapping: false,
+      });
+      return;
+    }
+
+    // Instant 0ms startup for returning logged-in users using cached profile
+    if (cachedUser) {
+      set({
+        user: cachedUser,
+        isAuthenticated: true,
+        isBootstrapping: false,
+      });
+      // Load local key bundle in parallel without blocking UI
+      getOrCreateLocalKeyBundle(cachedUser.id)
+        .then((bundle) => set({ keyBundle: bundle }))
+        .catch(() => {});
+    }
+
     try {
-      const rt = getStoredRefreshToken();
       const data = await authApi.refresh(rt);
       setAccessToken(data.accessToken);
       if (data.refreshToken) setStoredRefreshToken(data.refreshToken);
-      const bundle = await getOrCreateLocalKeyBundle(data.user.id);
+      writeCachedUser(data.user);
+      const bundle = get().keyBundle || (await getOrCreateLocalKeyBundle(data.user.id));
       set({
         user: data.user,
         keyBundle: bundle,
@@ -42,21 +91,27 @@ export const useAuthStore = create((set, get) => ({
           signedPreKey: bundle.signedPrePublicKey,
         })
         .catch(() => {});
-    } catch {
-      setAccessToken(null);
-      setStoredRefreshToken(null);
-      set({
-        user: null,
-        keyBundle: null,
-        isAuthenticated: false,
-        isBootstrapping: false,
-      });
+    } catch (err) {
+      const status = err?.response?.status;
+      // Only wipe session if server explicitly rejected the refresh token (401/403)
+      if (!cachedUser || status === 401 || status === 403) {
+        setAccessToken(null);
+        setStoredRefreshToken(null);
+        writeCachedUser(null);
+        set({
+          user: null,
+          keyBundle: null,
+          isAuthenticated: false,
+          isBootstrapping: false,
+        });
+      }
     }
   },
 
   async completeLogin(accessToken, user, refreshToken) {
     setAccessToken(accessToken);
     if (refreshToken) setStoredRefreshToken(refreshToken);
+    writeCachedUser(user);
     const bundle = await getOrCreateLocalKeyBundle(user.id);
     set({
       user,
@@ -84,12 +139,14 @@ export const useAuthStore = create((set, get) => ({
   },
 
   setUser(user) {
+    writeCachedUser(user);
     set({ user });
   },
 
   clearSession() {
     setAccessToken(null);
     setStoredRefreshToken(null);
+    writeCachedUser(null);
     sessionStorage.clear();
     disconnectSocket();
     useChatStore.getState().resetCache();

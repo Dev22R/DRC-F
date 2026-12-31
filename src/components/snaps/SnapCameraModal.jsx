@@ -70,10 +70,20 @@ export default function SnapCameraModal({ open, onClose, onCapture, onPickGaller
     const video = videoRef.current;
     if (!video || !video.videoWidth) return;
 
+    const maxDim = 1280;
+    let targetW = video.videoWidth;
+    let targetH = video.videoHeight;
+    if (targetW > maxDim || targetH > maxDim) {
+      const scale = maxDim / Math.max(targetW, targetH);
+      targetW = Math.round(targetW * scale);
+      targetH = Math.round(targetH * scale);
+    }
+
     const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
+    canvas.width = targetW;
+    canvas.height = targetH;
     const ctx = canvas.getContext('2d');
+    if (!ctx) return;
 
     // Mirror selfie camera naturally
     if (facingMode === 'user') {
@@ -84,14 +94,14 @@ export default function SnapCameraModal({ open, onClose, onCapture, onPickGaller
 
     canvas.toBlob(
       (blob) => {
-        if (!blob) return;
+        if (!blob || blob.size === 0) return;
         stopCamera();
         const url = URL.createObjectURL(blob);
         setCapturedBlob(blob);
         setPreviewUrl(url);
       },
       'image/jpeg',
-      0.88
+      0.84
     );
   };
 
@@ -102,8 +112,15 @@ export default function SnapCameraModal({ open, onClose, onCapture, onPickGaller
   };
 
   const handleSend = () => {
-    if (!capturedBlob) return;
-    const file = new File([capturedBlob], `snap-${Date.now()}.jpg`, { type: 'image/jpeg' });
+    if (!capturedBlob || capturedBlob.size === 0) return;
+    const fileName = `snap-${Date.now()}.jpg`;
+    let file;
+    try {
+      file = new File([capturedBlob], fileName, { type: 'image/jpeg' });
+    } catch {
+      file = capturedBlob;
+      file.name = fileName;
+    }
     onCapture(file);
     onClose();
   };

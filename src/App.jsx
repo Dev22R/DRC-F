@@ -7,14 +7,15 @@ import { useAuthStore } from './store/authStore.js';
 import IosInstallBanner from './components/ui/IosInstallBanner.jsx';
 import OfflineBanner from './components/ui/OfflineBanner.jsx';
 
-// Route-level code splitting for faster mobile loads
+import AppShell from './components/layout/AppShell.jsx';
+import ChatsPage from './pages/ChatsPage.jsx';
+
+// Secondary route-level code splitting for faster mobile loads
 const WelcomeFlowPage = lazy(() => import('./pages/WelcomeFlowPage.jsx'));
 const LoginPage = lazy(() => import('./pages/LoginPage.jsx'));
 const RegisterPage = lazy(() => import('./pages/RegisterPage.jsx'));
 const ForgotPasswordPage = lazy(() => import('./pages/ForgotPasswordPage.jsx'));
 const OnboardingPage = lazy(() => import('./pages/OnboardingPage.jsx'));
-const AppShell = lazy(() => import('./components/layout/AppShell.jsx'));
-const ChatsPage = lazy(() => import('./pages/ChatsPage.jsx'));
 const StoriesPage = lazy(() => import('./pages/StoriesPage.jsx'));
 const SnapsPage = lazy(() => import('./pages/SnapsPage.jsx'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage.jsx'));

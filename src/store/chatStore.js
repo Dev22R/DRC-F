@@ -52,8 +52,25 @@ export const useChatStore = create((set, get) => ({
   },
 
   setConversations(conversations) {
-    writeCachedConvs(conversations);
-    set({ conversations, conversationsFetchedAt: Date.now() });
+    const activeId = get().activeConversationId;
+    const normalized = activeId
+      ? conversations.map((c) => (c.id === activeId ? { ...c, unreadCount: 0 } : c))
+      : conversations;
+    writeCachedConvs(normalized);
+    set({ conversations: normalized, conversationsFetchedAt: Date.now() });
+  },
+
+  clearUnreadCount(conversationId) {
+    if (!conversationId) return;
+    set((s) => {
+      const target = s.conversations.find((c) => c.id === conversationId);
+      if (!target || target.unreadCount === 0) return s;
+      const next = s.conversations.map((c) =>
+        c.id === conversationId ? { ...c, unreadCount: 0 } : c
+      );
+      writeCachedConvs(next);
+      return { conversations: next };
+    });
   },
 
   upsertConversation(conv) {
